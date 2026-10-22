@@ -16,12 +16,56 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 const (
 	shutdownTimeout = 2 * time.Second
 	killTimeout     = 2 * time.Second
+	maxStderrBytes  = 16 << 10
 )
+
+// stderrTail keeps server logs off the terminal and bounds noisy subprocesses.
+type stderrTail struct {
+	mu        sync.Mutex
+	data      []byte
+	truncated bool
+}
+
+func (b *stderrTail) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	if n >= maxStderrBytes {
+		b.truncated = b.truncated || len(b.data)+n > maxStderrBytes
+		b.data = append(b.data[:0], p[n-maxStderrBytes:]...)
+	} else {
+		if excess := len(b.data) + n - maxStderrBytes; excess > 0 {
+			copy(b.data, b.data[excess:])
+			b.data = b.data[:len(b.data)-excess]
+			b.truncated = true
+		}
+		b.data = append(b.data, p...)
+	}
+	return n, nil
+}
+
+func (b *stderrTail) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	text := ansi.Strip(strings.ToValidUTF8(string(b.data), "�"))
+	text = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if (r < 32 && r != '\n' && r != '\t') || (r >= 127 && r <= 159) {
+			return -1
+		}
+		return r
+	}, text))
+	if b.truncated {
+		text = "[server stderr truncated; showing tail]\n" + text
+	}
+	return text
+}
 
 // Client is a minimal LSP JSON-RPC client communicating with a language
 // server over stdio.
@@ -29,6 +73,7 @@ type Client struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
+	stderr *stderrTail
 
 	writeMu sync.Mutex
 	stateMu sync.Mutex
@@ -54,7 +99,10 @@ type requestResult struct {
 // to its stdin/stdout. Call Initialize before making any requests.
 func NewClient(command string, args ...string) (*Client, error) {
 	cmd := exec.Command(command, args...)
-	cmd.Stderr = os.Stderr
+	stderr := &stderrTail{}
+	cmd.Stderr = stderr
+	// Bound waiting for inherited stderr pipes after the server exits.
+	cmd.WaitDelay = killTimeout
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -73,6 +121,7 @@ func NewClient(command string, args ...string) (*Client, error) {
 		cmd:         cmd,
 		stdin:       stdin,
 		stdout:      bufio.NewReaderSize(stdoutPipe, 1<<20),
+		stderr:      stderr,
 		pending:     make(map[int]chan requestResult),
 		processDone: make(chan error, 1),
 		closeDone:   make(chan struct{}),
@@ -109,13 +158,22 @@ func (c *Client) Initialize(ctx context.Context, rootURI string) error {
 
 	_, err := c.request(ctx, "initialize", params)
 	if err != nil {
-		return fmt.Errorf("lsp: initialize: %w", err)
+		return c.initializeFailure(fmt.Errorf("lsp: initialize: %w", err))
 	}
 
 	if err := c.notify("initialized", map[string]any{}); err != nil {
-		return fmt.Errorf("lsp: initialized notification: %w", err)
+		return c.initializeFailure(fmt.Errorf("lsp: initialized notification: %w", err))
 	}
 	return nil
+}
+
+func (c *Client) initializeFailure(err error) error {
+	// Close waits for stderr to drain; manager cleanup can safely call it again.
+	_ = c.Close()
+	if text := c.stderr.String(); text != "" {
+		return fmt.Errorf("%w\nserver stderr:\n%s", err, text)
+	}
+	return err
 }
 
 // Shutdown sends the LSP shutdown request.

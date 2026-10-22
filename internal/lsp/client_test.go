@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -311,6 +312,92 @@ func TestClientCloseKillsUnresponsiveServer(t *testing.T) {
 	}
 }
 
+func TestStderrTailBoundsAndSanitizesOutput(t *testing.T) {
+	var tail stderrTail
+	for _, chunk := range []string{strings.Repeat("x", maxStderrBytes-1), "界", strings.Repeat("y", maxStderrBytes), "\x1b[31mfinal error\x1b[0m\r\x00\x07\n"} {
+		if n, err := tail.Write([]byte(chunk)); n != len(chunk) || err != nil {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+		if len(tail.data) > maxStderrBytes {
+			t.Fatalf("retained %d bytes", len(tail.data))
+		}
+	}
+	text := tail.String()
+	if !strings.HasPrefix(text, "[server stderr truncated; showing tail]\n") || !strings.HasSuffix(text, "final error") {
+		t.Fatalf("unexpected stderr tail: %q", text)
+	}
+	if strings.ContainsAny(text, "\x1b\r\x00\x07") || strings.Contains(text, "x") {
+		t.Fatal("stderr retained terminal controls or old output")
+	}
+}
+
+func TestStderrTailConcurrentAccess(t *testing.T) {
+	var tail stderrTail
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				_, _ = tail.Write([]byte("server log\n"))
+				_ = tail.String()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestClientCapturesStderr(t *testing.T) {
+	terminalPath := filepath.Join(t.TempDir(), "terminal-stderr")
+	terminal, err := os.Create(terminalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalStderr := os.Stderr
+	os.Stderr = terminal
+	defer func() {
+		os.Stderr = originalStderr
+		_ = terminal.Close()
+	}()
+
+	for _, mode := range []string{"stderr-failure", "stderr-zero-exit", "stderr-verbose", "stderr-healthy"} {
+		t.Run(mode, func(t *testing.T) {
+			c := newFakeClient(t, mode)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := c.Initialize(ctx, t.TempDir())
+			if mode == "stderr-healthy" {
+				if err != nil {
+					t.Fatalf("Initialize: %v", err)
+				}
+				if err := c.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				if !strings.Contains(c.stderr.String(), "healthy server log") {
+					t.Fatal("healthy server stderr was not captured")
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), "Unknown binary 'rust-analyzer'") {
+					t.Fatalf("Initialize error missing server stderr: %v", err)
+				}
+				if strings.ContainsAny(err.Error(), "\x1b\r\x07") {
+					t.Fatalf("Initialize error contains terminal controls: %q", err)
+				}
+				if mode == "stderr-verbose" && !strings.Contains(err.Error(), "stderr truncated") {
+					t.Fatal("verbose stderr missing truncation marker")
+				}
+			}
+			output, err := os.ReadFile(terminalPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(output) != 0 {
+				t.Fatalf("language server wrote directly to terminal: %q", output)
+			}
+		})
+	}
+}
+
 func newFakeClient(t *testing.T, mode string) *Client {
 	t.Helper()
 	c, err := NewClient(os.Args[0], "-test.run=^TestLSPHelperProcess$", "--", mode)
@@ -330,6 +417,21 @@ func TestLSPHelperProcess(t *testing.T) {
 	mode := os.Args[len(os.Args)-1]
 	r := bufio.NewReader(os.Stdin)
 	switch mode {
+	case "stderr-failure", "stderr-zero-exit", "stderr-verbose":
+		_ = fakeRead(t, r)
+		if mode == "stderr-verbose" {
+			fmt.Fprint(os.Stderr, strings.Repeat("noisy server log\n", maxStderrBytes))
+		}
+		fmt.Fprint(os.Stderr, "\x1b[31merror: Unknown binary 'rust-analyzer'\x1b[0m\r\x07\n")
+		if mode == "stderr-zero-exit" {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	case "stderr-healthy":
+		msg := fakeRead(t, r)
+		fmt.Fprintln(os.Stderr, "healthy server log")
+		fakeRespond(t, msg.ID, map[string]any{"capabilities": map[string]any{}})
+		fakeServeShutdown(t, r)
 	case "out-of-order":
 		first := fakeRead(t, r)
 		second := fakeRead(t, r)
