@@ -57,6 +57,12 @@ func TestSandboxMacOSProfile(t *testing.T) {
 		t.Fatalf("profile contains an unrestricted write rule:\n%s", profile)
 	}
 
+	for _, path := range []string{"/tmp", "/private/tmp", "/private/var/folders", "/var/folders"} {
+		if !strings.Contains(profile, `(deny file-read* (subpath "`+path+`"))`) {
+			t.Fatalf("profile does not protect temporary-path spelling %q:\n%s", path, profile)
+		}
+	}
+
 	networkSB := &OSSandbox{workspace: workspace, platform: "darwin", allowNetwork: true}
 	networkArgs, err := networkSB.commandArgs("true", nil)
 	if err != nil {
@@ -153,6 +159,10 @@ func TestSandboxMacOSReadNetworkAndEnvironmentBoundary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "visible"), []byte("workspace-data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	canonicalSecretPath, err := filepath.EvalSymlinks(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CHRONOS_SANDBOX_SECRET", "secret-env-value")
 	sb, err := NewOSSandbox(workspace, false)
 	if err != nil {
@@ -165,12 +175,13 @@ func TestSandboxMacOSReadNetworkAndEnvironmentBoundary(t *testing.T) {
 	}{
 		{"workspace read", "/bin/cat", []string{"visible"}, true},
 		{"outside read", "/bin/cat", []string{secretPath}, false},
+		{"outside canonical read", "/bin/cat", []string{canonicalSecretPath}, false},
 		{"environment", "/usr/bin/env", nil, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := sb.Execute(context.Background(), test.command, test.args, 5*time.Second)
 			if err != nil || (result.ExitCode == 0) != test.wantSuccess {
-				t.Fatalf("result = %+v, error = %v", result, err)
+				t.Fatalf("workspace = %q, args = %q, result = %+v, error = %v", sb.workspace, test.args, result, err)
 			}
 			if strings.Contains(result.Stdout, "secret-env-value") {
 				t.Fatal("host environment leaked into sandbox")

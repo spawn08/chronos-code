@@ -698,6 +698,9 @@ func resolveModelConfig(ctx context.Context, cfg *config.Config, store *auth.Sto
 			}
 		}
 	}
+	if provider == "anthropic" && mc.BaseURL == "" {
+		mc.BaseURL = os.Getenv("ANTHROPIC_BASE_URL")
+	}
 	if provider == "azure" {
 		applyStoredAzureSettings(&mc, store)
 	}
