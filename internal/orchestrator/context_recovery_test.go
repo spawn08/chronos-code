@@ -303,7 +303,7 @@ func TestRecoveryReductionFailsClosedWhenArtifactWriteFails(t *testing.T) {
 	if err := h.Before(ctx, &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}); err == nil || !reflect.DeepEqual(original, req.Messages) {
 		t.Fatal("summary input changed despite source artifact failure")
 	}
-	if _, err := renderContextTail(ctx, nil, []contextTailBlock{{"recall", full}}, store); err == nil {
+	if _, err := renderContextBlock(ctx, nil, []contextTailBlock{{"recall", full}}, store, maxWorkingContextBytes); err == nil {
 		t.Fatal("tail reduction ignored artifact write failure")
 	}
 }
@@ -331,7 +331,7 @@ func TestRecoveryTailTruncationAdvertisesRecoverableBlock(t *testing.T) {
 	a := pipelineAgent(t)
 	ctx := storage.WithSession(context.Background(), "tail-artifact")
 	full := strings.Repeat("remembered state ", 1000) + "LATE_TASK_STATE"
-	tail, err := renderContextTail(ctx, []model.Message{{Role: model.RoleUser, Content: "latest"}}, []contextTailBlock{{"turn-recall", full}}, a.Storage)
+	tail, err := renderContextBlock(ctx, []model.Message{{Role: model.RoleUser, Content: "latest"}}, []contextTailBlock{{"turn-recall", full}}, a.Storage, maxWorkingContextBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

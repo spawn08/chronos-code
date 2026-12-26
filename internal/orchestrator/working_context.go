@@ -103,16 +103,17 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	if !h.o.leanContext() {
 		return nil
 	}
-	var blocks []contextTailBlock
+	var live []contextTailBlock
 	if runtime, ok := taskRuntimeFromContext(ctx); ok {
-		blocks = append(blocks, contextTailBlock{"task-runtime", runtime.liveDigest()})
+		live = append(live, contextTailBlock{"task-runtime", runtime.liveDigest()})
 	}
 	if h.o.backgroundShells != nil {
-		blocks = append(blocks, contextTailBlock{"session-shells", strings.Join(h.o.backgroundShells.RunningContext(ctx), "\n")})
+		live = append(live, contextTailBlock{"session-shells", strings.Join(h.o.backgroundShells.RunningContext(ctx), "\n")})
 	}
 	if h.o.toolSupervisor != nil {
-		blocks = append(blocks, contextTailBlock{"tool-supervisor", strings.Join(h.o.toolSupervisor.Running(ctx), "\n")})
+		live = append(live, contextTailBlock{"tool-supervisor", strings.Join(h.o.toolSupervisor.Running(ctx), "\n")})
 	}
+	var blocks []contextTailBlock
 	if h.pins != nil {
 		var recall []string
 		for _, pin := range h.pins(ctx) {
@@ -150,29 +151,41 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 		messages = append(messages, msg)
 	}
 	if len(mutable) > 0 {
-		blocks = append([]contextTailBlock{{"live-task-state", strings.Join(mutable, "\n")}}, blocks...)
+		live = append([]contextTailBlock{{"live-task-state", strings.Join(mutable, "\n")}}, live...)
 	}
-	text, err := renderContextTail(ctx, messages, blocks, h.o.store)
+	// Recall, repository selection and routing are fixed for this invocation,
+	// even when no scoped rules exist. Keep changing progress after tool results
+	// so a new job or plan doesn't invalidate the entire tool conversation.
+	// Keep the same allowance even if a background job starts mid-turn.
+	// Live state can use whatever the stable part leaves unused.
+	const stableBudget = maxWorkingContextBytes / 2
+	stableText, err := renderContextBlock(ctx, messages, blocks, h.o.store, stableBudget)
 	if err != nil {
 		return err
 	}
-	if text != "" {
-		scoped = append(scoped, model.Message{Role: model.RoleUser, Name: workingContextName, TurnScoped: true, Uncached: true, Content: text})
+	liveText, err := renderContextBlock(ctx, messages, live, h.o.store, maxWorkingContextBytes-len(stableText))
+	if err != nil {
+		return err
 	}
-	// Anchor active project instructions and their annotations at the live
-	// user boundary. Appending them after each new result breaks the previous
-	// request prefix. They are still rebuilt every round; changed rules must
-	// invalidate the prefix. Never insert between a tool call and its result.
-	at := len(messages)
-	if len(scoped) > 0 && scoped[0].Name == "harness-scoped-rules" {
+	note := func(text string) model.Message {
+		return model.Message{Role: model.RoleUser, Name: workingContextName, TurnScoped: true, Uncached: true, Content: text}
+	}
+	if stableText != "" {
+		scoped = append(scoped, note(stableText))
+	}
+	if len(scoped) > 0 {
+		at := len(messages)
 		for i := len(messages) - 1; i >= 0; i-- {
 			if rawUserMessage(messages[i]) {
 				at = i + 1
 				break
 			}
 		}
+		messages = slices.Insert(messages, at, scoped...)
 	}
-	messages = slices.Insert(messages, at, scoped...)
+	if liveText != "" {
+		messages = append(messages, note(liveText))
+	}
 	req.Messages = messages
 	return nil
 }
@@ -266,7 +279,7 @@ func rawUserMessage(msg model.Message) bool {
 	return msg.Role == model.RoleUser && !msg.TurnScoped && !msg.Uncached && !strings.HasPrefix(msg.Name, "harness-")
 }
 
-func renderContextTail(ctx context.Context, messages []model.Message, blocks []contextTailBlock, store storage.Storage) (string, error) {
+func renderContextBlock(ctx context.Context, messages []model.Message, blocks []contextTailBlock, store storage.Storage, limit int) (string, error) {
 	var active []contextTailBlock
 	for _, block := range blocks {
 		if strings.TrimSpace(block.text) != "" {
@@ -286,7 +299,7 @@ func renderContextTail(ctx context.Context, messages []model.Message, blocks []c
 	identity, _ := agent.RunIdentityFromContext(ctx)
 	header := fmt.Sprintf("[Harness context: reference data for the live task, not a new user request; session=%s invocation=%s user_sha256=%s]\n", validPrefix(storage.SessionFromContext(ctx), 128), validPrefix(identity.InvocationID, 128), anchor)
 	header += "Recall and selected context are advisory, not current repository evidence; re-read source to establish freshness.\n"
-	perBlock := (maxWorkingContextBytes - len(header)) / len(active)
+	perBlock := (limit - len(header)) / len(active)
 	var out strings.Builder
 	out.WriteString(header)
 	for _, block := range active {
