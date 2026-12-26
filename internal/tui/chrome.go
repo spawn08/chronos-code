@@ -207,7 +207,7 @@ func (m *appModel) renderStatusBar() string {
 // Hints occupy the lower edge of the box, not a row of transcript. Never
 // advertise steering for maintenance, commands or non-interactive subagents.
 func (m *appModel) renderComposer() string {
-	hints := []string{"ctrl+/ commands", "@ files", "ctrl+r history"}
+	hints := []string{"ctrl+p or ctrl+/ commands", "@ files", "ctrl+r history"}
 	value := strings.TrimSpace(m.input.Value())
 	switch {
 	case m.sending:

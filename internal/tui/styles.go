@@ -22,8 +22,8 @@ func (s terminalStyle) Width(width int) terminalStyle {
 }
 
 var (
-	colorPrimary  = lipgloss.Color("#96A6FF")
-	colorAccent   = lipgloss.Color("#96A6FF")
+	colorPrimary  = lipgloss.Color("#FFA46B")
+	colorAccent   = lipgloss.Color("#FFB486")
 	colorAgent    = lipgloss.Color("#60D9BD")
 	colorUser     = lipgloss.Color("#88C8FF")
 	colorTool     = lipgloss.Color("#C6A5F5")
@@ -35,7 +35,7 @@ var (
 	colorRemoved  = lipgloss.Color("#FF818B")
 	colorCodeBg   = lipgloss.Color("#1C2432")
 	colorCodeFg   = lipgloss.Color("#F2BD88")
-	colorChromeBg = lipgloss.Color("#171E2B")
+	colorChromeBg = lipgloss.Color("#202538")
 )
 
 var (
@@ -62,11 +62,11 @@ var (
 			BorderForeground(colorSubtle).
 			Padding(0, 1))
 	styleModal = newTerminalStyle(lipgloss.NewStyle().
-			Border(lipgloss.DoubleBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(colorPrimary).
 			Padding(1, 2))
 	styleApprovalModal = newTerminalStyle(lipgloss.NewStyle().
-				Border(lipgloss.DoubleBorder()).
+				Border(lipgloss.RoundedBorder()).
 				BorderForeground(colorPrimary).
 				Padding(0, 1))
 

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -455,7 +454,6 @@ type appModel struct {
 	searchIdx     int
 	completionIdx int
 
-	homeDir            string
 	completionCacheKey string
 	completionCache    []string
 	completionCached   bool
@@ -469,6 +467,7 @@ type appModel struct {
 	headerCacheAgent   string
 	headerCacheDir     string
 	headerCacheSession string
+	headerCacheBranch  string
 	announcedSession   string
 
 	// liveModels holds provider model lists fetched from vendor APIs (azure
@@ -505,7 +504,6 @@ func RunTUI(orch *orchestrator.Orchestrator, stream bool) error {
 	ta.Focus()
 
 	wd, _ := os.Getwd()
-	home, _ := os.UserHomeDir()
 
 	history, historyErr := newPersistentHistory()
 	if historyErr != nil {
@@ -523,7 +521,6 @@ func RunTUI(orch *orchestrator.Orchestrator, stream bool) error {
 		clipboardWrite: clipboard.WriteAll,
 		mouseCapture:   true,
 		workDir:        wd,
-		homeDir:        home,
 		followOutput:   true,
 		statusMsg:      orch.StartupHints(ctx),
 	}
@@ -973,6 +970,18 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.searching {
 		return m.handleSearchKey(msg)
+	}
+	if msg.Code == tea.KeyEsc {
+		if m.viewportFrozen {
+			m.followOutput = true
+			m.viewportFrozen = false
+			m.refreshViewport()
+			return m, nil
+		}
+		if m.sending {
+			m.interruptTurn()
+			return m, nil
+		}
 	}
 	if m.ready && (msg.Code == tea.KeyPgUp || msg.Code == tea.KeyPgDown) {
 		var cmd tea.Cmd
@@ -3380,7 +3389,7 @@ func (m *appModel) refreshPrompt() {
 	if m.width > 0 {
 		m.input.SetWidth(m.width - inputBoxBorderWidth - inputBoxPaddingWidth)
 	}
-	hint := "Message chronos-code…"
+	hint := "Ask chronos-code, @attach a file, or type /"
 	if !m.signedIn() {
 		hint = "Sign in with /login or ctrl+l"
 		if m.input.Width() < ansi.StringWidth(hint) {
@@ -3963,7 +3972,11 @@ func (m *appModel) View() tea.View {
 		return tea.View{AltScreen: true}
 	}
 
-	parts := []string{m.renderHeaderBar(), m.transcriptView(), m.bottomView}
+	body := m.startView()
+	if body == "" {
+		body = m.transcriptView()
+	}
+	parts := []string{m.renderHeaderBar(), body, m.bottomView}
 	if operational := m.renderOperationalBar(); operational != "" {
 		parts = append(parts, operational)
 	}
@@ -4128,54 +4141,13 @@ func (m *appModel) renderHeaderBar() string {
 	if m.width <= 0 {
 		return ""
 	}
-	agentID, sessionID := "", ""
-	if m.orch != nil {
-		agentID = m.orch.ActiveID()
-		sessionID = m.orch.CurrentSessionID()
-	}
-	if m.headerCache != "" && m.headerCacheWidth == m.width && m.headerCacheAgent == agentID && m.headerCacheDir == m.workDir && m.headerCacheSession == sessionID {
+	agent, dir, session, branch := m.displayAgentName(), m.workDir, m.orch.CurrentSessionID(), m.operational.Branch
+	if m.headerCache != "" && m.headerCacheWidth == m.width && m.headerCacheAgent == agent && m.headerCacheDir == dir && m.headerCacheSession == session && m.headerCacheBranch == branch {
 		return m.headerCache
 	}
-	brand := " ◆ chronos-code"
-	if m.orch != nil && agentID != m.orch.PrimaryID() {
-		brand += "  @" + chromeText(agentID)
-	}
-	left := styleStatusModel.Render(ansi.Truncate(brand, m.width, "…"))
-	dir := m.workDir
-	if m.homeDir != "" && dir != "" {
-		if rel, err := filepath.Rel(m.homeDir, dir); err == nil && !strings.HasPrefix(rel, "..") {
-			dir = filepath.Join("~", rel)
-		}
-	}
-	dir = chromeText(dir)
-	// Make room for the project name before spending the row on a long ID.
-	available := m.width - ansi.StringWidth(left) - 2
-	if sessionID != "" {
-		const label = "  session "
-		room := available - len(label)
-		if room >= 5 {
-			reserve := min(max(0, room-8), ansi.StringWidth(filepath.Base(dir))+1, 20)
-			left += styleStatusRight.Render(label + ansi.Truncate(chromeText(sessionID), room-reserve, "…"))
-		}
-	}
-	right := ""
-	if room := m.width - ansi.StringWidth(left) - 2; room >= 3 && dir != "" {
-		if excess := ansi.StringWidth(dir) - room; excess > 0 {
-			dir = ansi.TruncateLeft(dir, excess+1, "…")
-		}
-		right = styleHeaderBar.Render(dir + " ")
-	}
-	out := chromeRow(left, right, m.width)
-	m.storeHeaderCache(agentID, sessionID, out)
-	return out
-}
-
-func (m *appModel) storeHeaderCache(agentID, sessionID, rendered string) {
-	m.headerCache = rendered
-	m.headerCacheWidth = m.width
-	m.headerCacheAgent = agentID
-	m.headerCacheDir = m.workDir
-	m.headerCacheSession = sessionID
+	m.headerCache = headerLine(m.width, agent, dir, branch, session)
+	m.headerCacheWidth, m.headerCacheAgent, m.headerCacheDir, m.headerCacheSession, m.headerCacheBranch = m.width, agent, dir, session, branch
+	return m.headerCache
 }
 
 func (m *appModel) displayAgentName() string {

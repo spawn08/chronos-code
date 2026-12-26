@@ -32,15 +32,16 @@ type picker struct {
 	// modelPickerLiveMsg that arrives after the user has already dismissed
 	// or replaced it (Ctrl+A, Ctrl+/, Esc) knows not to merge into whatever
 	// picker (if any) is open by then.
-	isModelPicker   bool
-	isSessionPicker bool
-	loading         bool
-	more            bool
-	offset          int
-	agentID         string
-	ctx             context.Context
-	cancel          context.CancelFunc
-	details         map[string]string
+	isCommandPalette bool
+	isModelPicker    bool
+	isSessionPicker  bool
+	loading          bool
+	more             bool
+	offset           int
+	agentID          string
+	ctx              context.Context
+	cancel           context.CancelFunc
+	details          map[string]string
 
 	// scrollOffset is the index into items of the first row View renders.
 	// View recomputes it every render (see ensureVisible) to track idx, so
@@ -215,12 +216,37 @@ var paletteCommands = []string{
 	"/session list", "/inspect", "/diff",
 }
 
+// Reuse help as the source of truth for descriptions. Keep the slash
+// command itself as the only dispatched value.
+func commandHints() map[string]string {
+	hints := make(map[string]string)
+	for _, line := range strings.Split(helpText, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "/") {
+			continue
+		}
+		label, description, ok := strings.Cut(line, "  ")
+		if !ok {
+			continue
+		}
+		command := strings.Fields(label)[0]
+		if strings.HasPrefix(label, "/session list") {
+			command = "/session list"
+		}
+		if _, set := hints[command]; !set {
+			hints[command] = strings.TrimSpace(description)
+		}
+	}
+	hints["/inspect"] = "Review tool results, context and changes"
+	return hints
+}
 func newCommandPalette() *picker {
+	hints := commandHints()
 	var items []wizardItem
 	for _, c := range paletteCommands {
-		items = append(items, wizardItem{label: c, value: c})
+		items = append(items, wizardItem{label: c, value: c, hint: hints[c]})
 	}
-	return &picker{heading: "Commands:", all: items, items: items, filterable: true}
+	return &picker{heading: "Commands:", isCommandPalette: true, all: items, items: items, filterable: true}
 }
 
 // applyFilter recomputes items from all using filter as a case-insensitive
@@ -237,7 +263,7 @@ func (p *picker) applyFilter() {
 	items := make([]wizardItem, 0, len(p.all))
 	for _, it := range p.all {
 		search := it.label
-		if p.isSessionPicker {
+		if p.isSessionPicker || (p.isCommandPalette && len(needle) >= 3) {
 			search += " " + it.hint
 		}
 		if strings.Contains(strings.ToLower(search), needle) {
@@ -321,6 +347,9 @@ func (p *picker) View(visible int) string {
 		b.WriteString(line + "\n")
 	}
 	footer := "↑↓ navigate  enter select  esc cancel"
+	if p.isCommandPalette {
+		footer = "↑↓ navigate  enter run  tab edit  esc cancel"
+	}
 	if p.isSessionPicker {
 		footer = "↑↓ enter resume · tab info · esc"
 		if p.loading {
@@ -391,6 +420,18 @@ func (m *appModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyTab:
+		if p.isCommandPalette && len(p.items) > 0 {
+			// Don't execute on Tab or silently overwrite a draft.
+			if strings.TrimSpace(m.input.Value()) != "" {
+				m.statusMsg = "draft preserved · clear the composer before staging a command"
+				return m, nil
+			}
+			m.input.SetValue(p.items[p.idx].value + " ")
+			m.input.CursorEnd()
+			m.picker = nil
+			m.completionIdx = 0
+			return m, nil
+		}
 		if p.isSessionPicker && len(p.items) > 0 {
 			m.openInspection("Session · read-only", p.details[p.items[p.idx].value])
 		}
@@ -433,7 +474,7 @@ func (m *appModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if msg.Text == "" {
 				return m, nil
 			}
-			p.filter += msg.String()
+			p.filter += msg.Text
 			p.applyFilter()
 			return m, nil
 		}
