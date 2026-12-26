@@ -56,8 +56,7 @@ func (m *appModel) restoreSessionHistory() {
 	for _, message := range messages {
 		if message.Role == model.RoleUser {
 			// Batch rendering avoids rebuilding the full transcript per message.
-			m.appendBlock(RenderTurnHeader("❯", "you", styleUserPrefix, m.viewport.Width()) + "\n" +
-				wrapText(boundedTextTail(message.Content, maxItemRenderBytes, maxViewportLines), m.viewport.Width()))
+			m.appendBlock(renderUserTurn(message.Content, m.viewport.Width()))
 			m.setBlockSource(&transcriptSource{user: message.Content, bytes: len(message.Content), width: m.viewport.Width()})
 			continue
 		}

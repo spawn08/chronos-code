@@ -175,6 +175,7 @@ const (
 // Raw source is retained separately from the width-dependent block cache.
 // Both caches are bounded; the latest complete assistant text also serves copy.
 type transcriptSource struct {
+	system      string
 	user        string
 	items       []turnItem
 	name        string
@@ -543,7 +544,12 @@ func RunTUI(orch *orchestrator.Orchestrator, stream bool) error {
 
 func newComposer() textarea.Model {
 	ta := textarea.New()
-	ta.Placeholder = "Message chronos-code..."
+	ta.Placeholder = "Message chronos-code…"
+	styles := ta.Styles()
+	styles.Focused.Prompt = styleUserPrefix.Style
+	styles.Focused.Placeholder = styleDim.Style
+	styles.Focused.CursorLine = lipgloss.NewStyle()
+	ta.SetStyles(styles)
 	setComposerPrompt(&ta, "❯ ")
 	ta.ShowLineNumbers = false
 	ta.DynamicHeight = true
@@ -813,6 +819,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.turnCtx, m.turnCancel = nil, nil
 		m.sending = false
+		m.resizeViewport()
 		m.turnInterrupted = false
 		m.statusMsg = ""
 		if msg.err != nil {
@@ -1258,7 +1265,7 @@ func (m *appModel) renderBottom() (string, bool) {
 	case m.searching:
 		return m.renderSearchOverlay(), true
 	default:
-		input := styleInputBox.Width(m.width - inputBoxBorderWidth).Render(m.input.View())
+		input := m.renderComposer()
 		if completions := m.inputCompletions(); len(completions) > 0 {
 			return joinLayout(m.renderCommandCompletions(completions), input), false
 		}
@@ -1439,6 +1446,7 @@ func (m *appModel) beginTurn(displayLine, line, explicitSkill string) (tea.Model
 		activityCmd = listenActivity(turnCtx, turnID, ch)
 	}
 	m.steering = orchestrator.NewSteeringInbox()
+	m.resizeViewport()
 	m.refreshViewport()
 	return m, tea.Batch(m.sendCmd(turnCtx, turnID, line), m.startSpinner(), activityCmd, listenSteering(turnCtx, turnID, m.steering))
 }
@@ -1504,6 +1512,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	m.followOutput = true
 	m.appendUserTurn(line)
 	m.sending = true
+	m.resizeViewport()
 	m.busyStarted = time.Now()
 	m.workLabel = "subagent:" + name
 	m.statusMsg = ""
@@ -1780,7 +1789,7 @@ func (m *appModel) handleStreamDelta(msg streamDeltaMsg) (tea.Model, tea.Cmd) {
 		m.streamFinalReceived = true
 		m.streamStopReason = resp.StopReason
 	}
-	if resp.Usage.PromptTokens > 0 || resp.Usage.CacheReadTokens > 0 || resp.Usage.CacheCreationTokens > 0 || resp.Usage.CompletionTokens > 0 {
+	if resp.Usage.WindowTokens() > 0 {
 		m.lastUsage.Merge(resp.Usage)
 	}
 	for _, tc := range resp.ToolCalls {
@@ -2374,6 +2383,7 @@ func (m *appModel) workspaceRoot() string {
 // callbacks can therefore wait for Update without deadlocking it.
 func (m *appModel) maintenanceCmd(status string, run func(context.Context) (string, error)) tea.Cmd {
 	m.sending = true
+	m.resizeViewport()
 	m.busyStarted = time.Now()
 	m.workLabel = status
 	m.turnID++
@@ -2820,7 +2830,9 @@ func (m *appModel) copyTranscriptText() string {
 	for i, block := range m.blocks {
 		if i < len(m.blockSources) && m.blockSources[i] != nil {
 			source := m.blockSources[i]
-			if source.user != "" {
+			if source.system != "" {
+				b.WriteString(source.system)
+			} else if source.user != "" {
 				b.WriteString("❯ you\n" + source.user)
 			} else {
 				b.WriteString("✦ " + source.name + "\n")
@@ -3210,7 +3222,7 @@ func (m *appModel) usageStatus() string {
 	if cacheRead > 0 {
 		status += fmt.Sprintf(" · cache %s", formatTokenCount64(cacheRead))
 	}
-	status += fmt.Sprintf(" · %d calls", m.lastModelCalls)
+	status += " · " + pluralize(m.lastModelCalls, "call", "calls")
 	if m.lastSubagents > 0 {
 		label := "subagents"
 		if m.lastSubagents == 1 {
@@ -3312,25 +3324,8 @@ func formatTokenCount64(n int64) string {
 	}
 }
 
-// contextUsageSegment renders a compact "ctx used/window (pct%)" status bar
-// fragment from the most recent turn's usage, or "" if no turn has
-// completed yet. The window comes from modelinfo; an unregistered model
-// still shows the used-token count, just without a window/percentage.
 func (m *appModel) contextUsageSegment() string {
-	used := m.lastKnownUsage.ContextTokens
-	if used == 0 {
-		used = m.lastKnownUsage.PromptTokens + m.lastKnownUsage.CompletionTokens
-	}
-	if used == 0 {
-		return ""
-	}
-	provider, modelID := m.orch.EffectiveModelInfo()
-	info, ok := modelinfo.Lookup(provider, modelID)
-	if !ok || info.ContextWindow <= 0 {
-		return "ctx " + formatTokenCount(used)
-	}
-	pct := int(float64(used) / float64(info.ContextWindow) * 100)
-	return fmt.Sprintf("ctx %s/%s (%d%%)", formatTokenCount(used), formatTokenCount(info.ContextWindow), pct)
+	return m.currentWindow().label()
 }
 
 // pendingSubagentSegment reports the model of the subagent currently running
@@ -3364,28 +3359,23 @@ func (m *appModel) pendingSubagentSegment() string {
 // textarea's documented requirement to re-call SetWidth after changing
 // Prompt so its internal wrap-width cache stays correct.
 func (m *appModel) refreshPrompt() {
-	if m.orch.ActiveID() == m.orch.PrimaryID() {
-		setComposerPrompt(&m.input, "❯ ")
-	} else {
-		setComposerPrompt(&m.input, styleAgentName.Render(m.orch.ActiveID())+" ❯ ")
+	prompt := "❯ "
+	if m.orch.ActiveID() != m.orch.PrimaryID() && m.width >= 24 {
+		agent := ansi.Truncate(chromeText(m.orch.ActiveID()), m.width/3, "…")
+		prompt = styleAgentName.Render(agent) + " ❯ "
 	}
-	switch {
-	case m.signedIn():
-		m.input.Placeholder = "Message chronos-code..."
-	case m.width < 30:
-		// Full and mid-length placeholders below wrap onto a second input
-		// line at these widths, growing bottomView past its normal 3-line
-		// budget (border + 1 content line + border) and overflowing the
-		// fixed-height layout in very narrow terminals.
-		m.input.Placeholder = "Sign in"
-	case m.width < 72:
-		m.input.Placeholder = "Not signed in — /login"
-	default:
-		m.input.Placeholder = "Not signed in — /login or Ctrl+L · Claude Code, Codex, or API key"
-	}
+	setComposerPrompt(&m.input, prompt)
 	if m.width > 0 {
 		m.input.SetWidth(m.width - inputBoxBorderWidth - inputBoxPaddingWidth)
 	}
+	hint := "Message chronos-code…"
+	if !m.signedIn() {
+		hint = "Sign in with /login or ctrl+l"
+		if m.input.Width() < ansi.StringWidth(hint) {
+			hint = "/login to sign in"
+		}
+	}
+	m.input.Placeholder = ansi.Truncate(hint, max(1, m.input.Width()-1), "…")
 }
 
 func (m *appModel) invalidateAuthIdentity() {
@@ -3450,9 +3440,7 @@ func (m *appModel) sessionIdentitySegment() string {
 // same class of bug that made the status bar wrap onto a second line (see
 // styleHeaderBar's comment in styles.go).
 func (m *appModel) appendUserTurn(line string) {
-	header := RenderTurnHeader("❯", "you", styleUserPrefix, m.viewport.Width())
-	body := wrapText(boundedTextTail(line, maxItemRenderBytes, maxViewportLines), m.viewport.Width())
-	m.appendBlock(header + "\n" + body)
+	m.appendBlock(renderUserTurn(line, m.viewport.Width()))
 	m.setBlockSource(&transcriptSource{user: line, bytes: len(line), width: m.viewport.Width()})
 	m.setViewportContent(m.renderTranscript())
 	m.viewport.GotoBottom()
@@ -3460,6 +3448,9 @@ func (m *appModel) appendUserTurn(line string) {
 
 func (m *appModel) appendSystem(s string) {
 	m.appendBlock(wrapText(styleDim.Render(s), m.viewport.Width()))
+	if s != "" {
+		m.setBlockSource(&transcriptSource{system: s, bytes: len(s), width: m.viewport.Width()})
+	}
 }
 
 func (m *appModel) appendError(err error) {
@@ -3615,10 +3606,8 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 	if m.activeAgentText.Len() > 0 {
 		m.lastAssistantText = m.activeAgentText.String()
 	}
-	if m.lastUsage.PromptTokens > 0 || m.lastUsage.CompletionTokens > 0 || m.lastUsage.CacheReadTokens > 0 || m.lastUsage.CacheCreationTokens > 0 {
+	if m.lastUsage.WindowTokens() > 0 {
 		m.lastKnownUsage = m.lastUsage
-		m.statusMsg = fmt.Sprintf("tokens: %d prompt + %d cache read + %d completion",
-			m.lastUsage.UncachedPromptTokens(), m.lastUsage.CacheReadTokens, m.lastUsage.CompletionTokens)
 	}
 	cost := m.orch.SessionCost()
 	turnCost := budget.SessionCost{
@@ -3641,7 +3630,7 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 			m.statusMsg = classifyStatusMessage(err) + " · " + m.usageStatus()
 		}
 	} else {
-		m.statusMsg = m.usageStatus()
+		m.statusMsg = ""
 	}
 	m.turnInterrupted = false
 	m.activeAgentText.Reset()
@@ -3656,6 +3645,7 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 	m.activeRequest = ""
 	m.budgetRetried = false
 	m.lastUsage = model.Usage{}
+	m.resizeViewport()
 	m.setViewportContent(m.renderTranscript())
 	if m.followOutput {
 		m.viewport.GotoBottom()
@@ -3707,6 +3697,9 @@ func (m *appModel) renderTranscript() string {
 		}
 	}
 	active := RenderTurnHeader("✦", m.displayAgentName(), styleAgentName, m.viewport.Width()) + "\n" + body
+	if finalized == "" {
+		return boundedTextTail(active, maxRenderBytes, maxViewportLines)
+	}
 	return boundedTranscriptJoin([]string{finalized, active})
 }
 
@@ -3720,9 +3713,10 @@ func (m *appModel) renderFinalizedTranscript() string {
 		block := m.blocks[i]
 		if i < len(m.blockSources) {
 			if source := m.blockSources[i]; source != nil && source.width != m.viewport.Width() {
-				if source.user != "" {
-					block = RenderTurnHeader("❯", "you", styleUserPrefix, m.viewport.Width()) + "\n" +
-						wrapText(boundedTextTail(source.user, maxItemRenderBytes, maxViewportLines), m.viewport.Width())
+				if source.system != "" {
+					block = wrapText(styleDim.Render(source.system), m.viewport.Width())
+				} else if source.user != "" {
+					block = renderUserTurn(source.user, m.viewport.Width())
 				} else {
 					block = m.buildAssistantBlockNamed(source.items, source.interrupted, source.err, source.name)
 				}
@@ -3828,12 +3822,6 @@ func (m *appModel) buildAssistantBlockNamed(items []turnItem, interrupted bool, 
 	return b.String()
 }
 
-func activityNeedsPeek(content string) bool {
-	return strings.Contains(content, "· running") ||
-		strings.Contains(content, "· working") ||
-		strings.Contains(content, "· failed")
-}
-
 // renderSteeringNote renders user input added to a running task.
 func renderSteeringNote(label, text string, width int) string {
 	header := "  " + styleUserPrefix.Render("❯") + " " + styleDim.Render(label)
@@ -3888,68 +3876,6 @@ func (m *appModel) renderExpandedItems(items []turnItem) string {
 			b.WriteString(truncateToWidth(styleDim.Render("  ctrl+o collapse · /inspect · /diff"), m.viewport.Width()) + "\n")
 		}
 		b.WriteString(m.renderOneItem(item))
-	}
-	return b.String()
-}
-
-func (m *appModel) renderCollapsedItems(items []turnItem) string {
-	var b strings.Builder
-	i := 0
-	wrote := false
-	for i < len(items) {
-		if items[i].kind != turnItemActivity || items[i].activity != activityTool {
-			if wrote {
-				b.WriteString("\n\n")
-			}
-			b.WriteString(m.renderOneItem(&items[i]))
-			wrote = true
-			i++
-			continue
-		}
-		j := i
-		for j < len(items) && items[j].kind == turnItemActivity && items[j].activity == activityTool {
-			j++
-		}
-		if wrote {
-			if i > 0 && items[i-1].kind == turnItemText {
-				b.WriteString("\n\n")
-			} else {
-				b.WriteByte('\n')
-			}
-		}
-		b.WriteString(truncateToWidth(styleDim.Render("  ctrl+o expand · /inspect · /diff"), m.viewport.Width()) + "\n")
-		b.WriteString(m.renderActivityRun(items[i:j]))
-		wrote = true
-		i = j
-	}
-	return b.String()
-}
-
-func (m *appModel) renderActivityRun(run []turnItem) string {
-	if len(run) <= 1 {
-		return m.renderOneItem(&run[0])
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "  %s %s",
-		styleTool.Render("▸"),
-		styleBold.Render(fmt.Sprintf("%d tool calls", len(run))))
-	seenLast := false
-	for i := range run {
-		if activityNeedsPeek(run[i].content) || i == len(run)-1 {
-			if i == len(run)-1 {
-				seenLast = true
-			}
-			b.WriteByte('\n')
-			b.WriteString(m.renderOneItem(&run[i]))
-		}
-		if run[i].editApplied && run[i].editPreview != "" && i != len(run)-1 && !activityNeedsPeek(run[i].content) {
-			b.WriteByte('\n')
-			b.WriteString(m.renderOneItem(&run[i]))
-		}
-	}
-	if !seenLast {
-		b.WriteByte('\n')
-		b.WriteString(m.renderOneItem(&run[len(run)-1]))
 	}
 	return b.String()
 }
@@ -4054,14 +3980,28 @@ func (m *appModel) renderOperationalBar() string {
 	if snapshot.Execution.TaskID == "" && m.lastExecution.TaskID != "" {
 		snapshot.Execution = m.lastExecution
 	}
-	text := fmt.Sprintf(" safety:%s · plan-only:%t · verify:%s/%s",
-		emptyLabel(snapshot.PermissionMode), snapshot.PlanOnly, emptyLabel(string(snapshot.VerificationMode)), operationalVerification(snapshot.Execution))
+	if snapshot.PermissionMode == "" && snapshot.VerificationMode == "" && !snapshot.PlanOnly && snapshot.Execution.TaskID == "" && len(snapshot.ActiveSpecialists) == 0 {
+		return styleDim.Render(ansi.Truncate(" /help shortcuts · /model choose model · /resume reopen session", m.width, "…"))
+	}
+	text := " permissions " + emptyLabel(snapshot.PermissionMode)
+	if snapshot.PlanOnly {
+		text = " plan only ·" + text
+	}
+	text += " · verify " + emptyLabel(string(snapshot.VerificationMode))
+	if snapshot.Execution.TaskID != "" {
+		text += " / " + operationalVerification(snapshot.Execution)
+	}
 	overlay := m.picker != nil || m.wizard != nil || m.approval != nil || m.searching || m.inspection != nil
 	if specialists := m.activeSpecialists(snapshot.ActiveSpecialists); !overlay && len(specialists) > 0 {
-		text = appendOperationalSegment(text, "specialists:"+strings.Join(boundedStatusValues(specialists, 3), ","), m.width)
+		text = appendOperationalSegment(text, "agents "+strings.Join(boundedStatusValues(specialists, 3), ", "), m.width)
 	}
-	text = appendOperationalSegment(text, "limits:"+renderRemainingLimits(snapshot.Execution), m.width)
-	return styleDim.Render(truncateToWidth(text, m.width))
+	if limits := renderRemainingLimits(snapshot.Execution); limits != "unlimited" {
+		text = appendOperationalSegment(text, "left: "+limits, m.width)
+	}
+	if n := len(snapshot.ChangedPaths); n > 0 && !overlay {
+		text = appendOperationalSegment(text, fmt.Sprintf("/diff %d changed", n), m.width)
+	}
+	return styleDim.Render(ansi.Truncate(text, m.width, "…"))
 }
 
 func appendOperationalSegment(text, segment string, width int) string {
@@ -4135,28 +4075,41 @@ func operationalVerification(snapshot orchestrator.ExecutionSnapshot) string {
 	return "satisfied"
 }
 
+// Anchor the selected candidate even when earlier entries would fill the row.
 func (m *appModel) renderCommandCompletions(completions []string) string {
-	var b strings.Builder
-	b.WriteString(styleKeyHint.Render(" tab complete "))
-	for i, command := range completions {
-		if i > 0 {
-			b.WriteString("  ")
-		}
-		if i == m.completionIdx {
-			b.WriteString(styleAgentName.Render(command))
+	if len(completions) == 0 || m.width < 1 {
+		return ""
+	}
+	selected := max(0, min(m.completionIdx, len(completions)-1))
+	hint := " tab complete "
+	if m.width < 36 {
+		hint = " tab "
+	}
+	room := max(1, m.width-len(hint))
+	current := ansi.Truncate("› "+chromeText(completions[selected]), room, "…")
+	row := styleAgentName.Render(current)
+	room -= ansi.StringWidth(current)
+	for i := selected - 1; i >= 0; i-- {
+		text := chromeText(completions[i])
+		if n := ansi.StringWidth(text) + 2; n <= room {
+			row = styleDim.Render(text+"  ") + row
+			room -= n
 		} else {
-			b.WriteString(styleDim.Render(command))
+			break
 		}
 	}
-	return truncateToWidth(b.String(), m.width)
+	for _, command := range completions[selected+1:] {
+		text := chromeText(command)
+		if n := ansi.StringWidth(text) + 2; n <= room {
+			row += styleDim.Render("  " + text)
+			room -= n
+		} else {
+			break
+		}
+	}
+	return ansi.Truncate(styleKeyHint.Render(hint)+row, m.width, "")
 }
 
-// renderHeaderBar and renderStatusBar build their output by concatenating
-// already-fully-sized plain strings and measuring visible width with
-// lipgloss.Width, rather than handing a manually-padded string to a style's
-// own Width() (which measures its budget net of padding/border — mixing the
-// two bookkeeping styles is what originally caused the status bar to
-// overflow by its padding width and wrap onto a second line).
 func (m *appModel) renderHeaderBar() string {
 	if m.width <= 0 {
 		return ""
@@ -4169,39 +4122,36 @@ func (m *appModel) renderHeaderBar() string {
 	if m.headerCache != "" && m.headerCacheWidth == m.width && m.headerCacheAgent == agentID && m.headerCacheDir == m.workDir && m.headerCacheSession == sessionID {
 		return m.headerCache
 	}
-	left := " ◆ chronos-code "
-	if m.orch != nil && m.orch.ActiveID() != m.orch.PrimaryID() {
-		left = " ◆ chronos-code · @" + m.orch.ActiveID() + " "
+	brand := " ◆ chronos-code"
+	if m.orch != nil && agentID != m.orch.PrimaryID() {
+		brand += "  @" + chromeText(agentID)
 	}
+	left := styleStatusModel.Render(ansi.Truncate(brand, m.width, "…"))
+	dir := m.workDir
+	if m.homeDir != "" && dir != "" {
+		if rel, err := filepath.Rel(m.homeDir, dir); err == nil && !strings.HasPrefix(rel, "..") {
+			dir = filepath.Join("~", rel)
+		}
+	}
+	dir = chromeText(dir)
+	// Make room for the project name before spending the row on a long ID.
+	available := m.width - ansi.StringWidth(left) - 2
 	if sessionID != "" {
-		label := "· session "
-		available := m.width - lipgloss.Width(left) - lipgloss.Width(label) - 1
-		if available > 0 {
-			display := strings.Join(strings.Fields(ansi.Strip(sessionID)), " ")
-			left += label + ansi.Truncate(display, available, "…") + " "
+		const label = "  session "
+		room := available - len(label)
+		if room >= 5 {
+			reserve := min(max(0, room-8), ansi.StringWidth(filepath.Base(dir))+1, 20)
+			left += styleStatusRight.Render(label + ansi.Truncate(chromeText(sessionID), room-reserve, "…"))
 		}
 	}
 	right := ""
-	if m.workDir != "" {
-		dir := m.workDir
-		if m.homeDir != "" {
-			if rel, err := filepath.Rel(m.homeDir, dir); err == nil && !strings.HasPrefix(rel, "..") {
-				dir = "~/" + rel
-			}
+	if room := m.width - ansi.StringWidth(left) - 2; room >= 3 && dir != "" {
+		if excess := ansi.StringWidth(dir) - room; excess > 0 {
+			dir = ansi.TruncateLeft(dir, excess+1, "…")
 		}
-		right = " " + dir + " "
+		right = styleHeaderBar.Render(dir + " ")
 	}
-	if lipgloss.Width(left) >= m.width {
-		out := styleHeaderBar.Render(truncateToWidth(left, m.width))
-		m.storeHeaderCache(agentID, sessionID, out)
-		return out
-	}
-	right = truncateToWidth(right, m.width-lipgloss.Width(left))
-	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 0 {
-		gap = 0
-	}
-	out := styleHeaderBar.Render(left + strings.Repeat(" ", gap) + right)
+	out := chromeRow(left, right, m.width)
 	m.storeHeaderCache(agentID, sessionID, out)
 	return out
 }
@@ -4349,185 +4299,6 @@ func (m *appModel) renderSearchOverlay() string {
 		width = 1
 	}
 	return styleInputBox.Width(width).Render(b.String())
-}
-
-func (m *appModel) renderStatusBar() string {
-	if m.width <= 0 {
-		return ""
-	}
-	streamLabel := "batch"
-	if m.stream {
-		streamLabel = "stream"
-	}
-	activityPrefix := m.activityStatus()
-	// highlightRanges track [start,end) grapheme offsets (matching
-	// lipgloss.StyleRanges/ansi.Cut, not byte offsets) of segments below that
-	// get their own color on top of styleStatusLeft's base styling, applied
-	// after truncation/rendering so the surrounding background survives.
-	var highlightRanges []lipgloss.Range
-	highlight := func(text *string, style lipgloss.Style, appendSeg func() string) {
-		start := utf8.RuneCountInString(*text)
-		*text += appendSeg()
-		highlightRanges = append(highlightRanges, lipgloss.NewRange(start, utf8.RuneCountInString(*text), style))
-	}
-
-	leftText := activityPrefix + " │ " + streamLabel
-	if m.orch.ActiveID() != m.orch.PrimaryID() {
-		leftText = activityPrefix + " │ @" + m.orch.ActiveID() + " │ " + streamLabel
-	}
-	// Keep the resume hint ahead of model/routing metadata so it cannot be
-	// truncated off-screen while output is paused near the bottom.
-	if !m.followOutput {
-		if m.viewportDirty {
-			leftText += " │ new output · ctrl+end follow"
-		} else {
-			leftText += fmt.Sprintf(" │ scrolled %d%% · ctrl+end follow", int(m.viewport.ScrollPercent()*100))
-		}
-	}
-	priorityWidth := lipgloss.Width(leftText)
-	if m.orch.PlanMode() {
-		leftText += " │ plan"
-	}
-	if _, modelID := m.orch.EffectiveModelInfo(); modelID != "" {
-		leftText += " │ "
-		highlight(&leftText, styleStatusModel.Style, func() string { return modelID })
-	}
-	// Session cost sits beside the model, ahead of optional segments, so
-	// left-segment truncation on narrow terminals drops it last.
-	if costSeg := m.sessionCostSegment(); costSeg != "" {
-		leftText += " │ " + costSeg
-	}
-	if m.width >= 100 {
-		if think := m.orch.ThinkingLevel(); think != "off" {
-			leftText += " │ think:" + think
-		}
-		leftText += " │ " + string(m.orch.VerificationMode())
-		if route := m.orch.LastRouteStatus(); route != "route:—" {
-			leftText += " │ " + route
-		}
-		if seg := m.pendingSubagentSegment(); seg != "" {
-			leftText += " │ "
-			highlight(&leftText, styleStatusSub.Style, func() string { return seg })
-		}
-		if label, age, ok := m.orch.LastHookActivity(); ok && age < 30*time.Second {
-			leftText += " │ "
-			style := styleStatusHookOK.Style
-			if strings.Contains(label, "✗") {
-				style = styleStatusHookFail.Style
-			}
-			highlight(&leftText, style, func() string { return "hook:" + label })
-		}
-	}
-	if ident := m.sessionIdentitySegment(); ident != "" {
-		leftText += " │ " + ident
-	}
-	if ctxSeg := m.contextUsageSegment(); ctxSeg != "" {
-		leftText += " │ " + ctxSeg
-	}
-	steeringPending := 0
-	if m.steering != nil {
-		steeringPending = len(m.steering.Pending())
-	}
-	if steeringPending > 0 {
-		leftText += fmt.Sprintf(" │ adding %d", steeringPending)
-	}
-	if len(m.queuedMessages) > 0 {
-		leftText += fmt.Sprintf(" │ queued %d", len(m.queuedMessages))
-	}
-	leftText += " "
-	if m.width < 72 {
-		leftText = activityPrefix
-		if m.orch.PlanMode() {
-			leftText += " │ plan"
-		}
-		if steeringPending > 0 {
-			leftText += fmt.Sprintf(" ~%d", steeringPending)
-		}
-		if len(m.queuedMessages) > 0 {
-			leftText += fmt.Sprintf(" +%d", len(m.queuedMessages))
-		}
-		if !m.followOutput {
-			leftText += " ↑ ctrl+end"
-		}
-		leftText += " "
-		priorityWidth = lipgloss.Width(leftText)
-		highlightRanges = nil
-	}
-	status := strings.Join(strings.Fields(m.statusMsg), " ")
-	leftWidth := m.width
-	if status != "" {
-		leftWidth -= min(m.width, lipgloss.Width(status)+2)
-		if m.workInProgress() || m.approval != nil {
-			leftWidth = max(min(m.width, priorityWidth), leftWidth)
-		}
-	}
-	if leftWidth <= 0 {
-		leftText = ""
-	} else {
-		leftText = truncateToWidth(leftText, leftWidth)
-	}
-	leftSeg := styleStatusLeft.Render(leftText)
-	if len(highlightRanges) > 0 {
-		// Render highlighted spans as their own complete lipgloss chunks
-		// (each carrying styleStatusLeft's Background/Bold plus its own
-		// Foreground) rather than post-processing leftSeg with
-		// lipgloss.StyleRanges: StyleRanges' "existing styles taken into
-		// account" only preserves ANSI that was already distributed through
-		// the input string, but styleStatusLeft.Render(leftText) applies a
-		// single open/reset pair around the whole line, so text after a
-		// range's own reset would otherwise render with no background.
-		runes := []rune(leftText)
-		plainLen := len(runes)
-		var b strings.Builder
-		pos := 0
-		for _, r := range highlightRanges {
-			if r.Start >= plainLen || r.Start < pos {
-				continue
-			}
-			end := r.End
-			if end > plainLen {
-				end = plainLen
-			}
-			b.WriteString(styleStatusLeft.Render(string(runes[pos:r.Start])))
-			// r.Style is the raw lipgloss.Style stashed in the range (see
-			// highlight() below); route it through lipgloss.Sprint exactly
-			// like terminalStyle.Render does, otherwise this segment skips
-			// the output-profile filtering the rest of the bar gets and can
-			// emit truecolor codes on terminals/pipes that don't support them.
-			b.WriteString(lipgloss.Sprint(r.Style.Render(string(runes[r.Start:end]))))
-			pos = end
-		}
-		b.WriteString(styleStatusLeft.Render(string(runes[pos:])))
-		leftSeg = b.String()
-	}
-
-	rightText := " drag-select copy │ ctrl+y copy │ ctrl+/ commands │ ctrl+c interrupt/quit "
-	if m.mouseCapture {
-		rightText = " wheel scroll │ shift+drag copy │ ctrl+y copy │ ctrl+/ commands "
-	}
-	// Errors can contain provider newlines; fixed chrome must remain one row.
-	if status != "" {
-		rightText = " " + status + " │" + rightText
-	}
-	if m.width < 90 {
-		rightText = " " + status + " "
-	}
-	rightSeg := styleStatusRight.Render(rightText)
-	if lipgloss.Width(leftSeg)+lipgloss.Width(rightSeg) > m.width {
-		rightText = " " + status + " "
-		available := m.width - lipgloss.Width(leftSeg)
-		if available <= 0 {
-			rightSeg = ""
-		} else {
-			rightSeg = styleStatusRight.Render(truncateToWidth(rightText, available))
-		}
-	}
-
-	gap := m.width - lipgloss.Width(leftSeg) - lipgloss.Width(rightSeg)
-	if gap < 0 {
-		gap = 0
-	}
-	return leftSeg + styleStatusFill.Render(strings.Repeat(" ", gap)) + rightSeg
 }
 
 func removeLastRune(s string) string {

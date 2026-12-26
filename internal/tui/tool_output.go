@@ -251,7 +251,7 @@ func RenderToolResultActivity(agent, name string, args any, eventErr any, out to
 	if details != "" {
 		details = "  " + details
 	}
-	return fmt.Sprintf("  %s %s%s %s%s%s", styleTool.Render(marker), agent,
+	return fmt.Sprintf("  %s %s%s %s%s%s", toolMarker(marker), agent,
 		styleBold.Render(name), styleDim.Render("· "+state), styleDim.Render(details), summary)
 }
 

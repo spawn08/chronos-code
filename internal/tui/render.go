@@ -494,13 +494,19 @@ func truncateToWidth(s string, width int) string {
 	return truncateBaseStyle.MaxWidth(width).Render(s)
 }
 
-// SummarizeArgs compacts a tool call's JSON arguments string for a one-line
-// preview: newlines flattened to spaces, capped at 80 characters.
+var toolWhitespace = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ")
+
+// SummarizeArgs flattens a one-line tool preview, capped at 80 bytes without
+// cutting through a multi-byte rune.
 func SummarizeArgs(args string) string {
 	args = strings.TrimSpace(args)
-	args = strings.ReplaceAll(args, "\n", " ")
+	args = toolWhitespace.Replace(args)
 	if len(args) > 80 {
-		args = args[:77] + "..."
+		end := 77
+		for end > 0 && !utf8.RuneStart(args[end]) {
+			end--
+		}
+		args = args[:end] + "..."
 	}
 	return args
 }
@@ -508,6 +514,17 @@ func SummarizeArgs(args string) string {
 // RenderToolCall renders a single tool-call line (name + summarized args).
 func RenderToolCall(name, argSummary string) string {
 	return fmt.Sprintf("  %s %s %s", styleTool.Render("⎿"), styleBold.Render(name), styleDim.Render(argSummary))
+}
+
+func toolMarker(marker string) string {
+	switch marker {
+	case "✓":
+		return styleDiffAdded.Render(marker)
+	case "✗":
+		return styleError.Render(marker)
+	default:
+		return styleTool.Render(marker)
+	}
 }
 
 func RenderToolActivity(agent, name string, args any, done bool, eventErr any) string {
@@ -533,7 +550,7 @@ func RenderToolActivity(agent, name string, args any, done bool, eventErr any) s
 	if details != "" {
 		details = "  " + details
 	}
-	return fmt.Sprintf("  %s %s%s %s%s", styleTool.Render(marker), agent,
+	return fmt.Sprintf("  %s %s%s %s%s", toolMarker(marker), agent,
 		styleBold.Render(name), styleDim.Render("· "+state), styleDim.Render(details))
 }
 
@@ -550,7 +567,7 @@ func RenderToolInputActivity(agent, name string, bytes int, unfinished bool) str
 	if bytes > 0 {
 		size = " · " + formatBytes(uint64(bytes))
 	}
-	return fmt.Sprintf("  %s %s%s %s%s", styleTool.Render(marker), agent,
+	return fmt.Sprintf("  %s %s%s %s%s", toolMarker(marker), agent,
 		styleBold.Render(name), styleDim.Render(state), styleDim.Render(size))
 }
 
@@ -579,7 +596,7 @@ func RenderSubagentActivity(parent string, args any, done bool, eventErr any) st
 	if task != "" {
 		task = "  " + task
 	}
-	return fmt.Sprintf("  %s %s%s %s%s", styleTool.Render(marker), parent,
+	return fmt.Sprintf("  %s %s%s %s%s", toolMarker(marker), parent,
 		styleAgentName.Render("@"+name), styleDim.Render("· "+state), styleDim.Render(task))
 }
 
@@ -737,18 +754,28 @@ func summarizeActivityValue(value any) string {
 	return SummarizeArgs(string(encoded))
 }
 
-// RenderTurnHeader renders a turn header line: icon + styled name + trailing separator.
+// Short prompts read as one line. Longer requests get a narrow gutter,
+// leaving assistant prose and code flush left for terminal selection.
+func renderUserTurn(text string, width int) string {
+	text = boundedTextTail(text, maxItemRenderBytes, maxViewportLines)
+	label := styleUserPrefix.Render("❯ you")
+	if !strings.ContainsRune(text, '\n') && (width <= 0 || ansi.StringWidth(label)+2+ansi.StringWidth(text) <= width) {
+		return label + "  " + text
+	}
+	return truncateToWidth(label, width) + "\n" + indentLines(wrapText(text, max(1, width-2)), styleUserPrefix.Render("│ "))
+}
+
+// RenderTurnHeader uses a short rule so headings don't compete with the composer.
 func RenderTurnHeader(icon, name string, nameStyle terminalStyle, width int) string {
-	prefix := icon + " " + nameStyle.Render(name) + " "
-	if width > 0 && lipgloss.Width(prefix) >= width {
-		return truncateToWidth(prefix, width)
+	label := nameStyle.Render(icon + " " + name)
+	if width <= 0 {
+		return label
 	}
-	prefixWidth := lipgloss.Width(prefix)
-	remaining := width - prefixWidth
-	if remaining < 0 {
-		remaining = 0
+	remaining := width - ansi.StringWidth(label) - 2
+	if remaining < 3 {
+		return ansi.Truncate(label, width, "…")
 	}
-	return prefix + styleSeparator.Render(strings.Repeat("─", remaining))
+	return label + styleSeparator.Render("  "+strings.Repeat("─", min(remaining, 12)))
 }
 
 // RenderFileWriteDiff renders a file_write tool call as a compact diff:
