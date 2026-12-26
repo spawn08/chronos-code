@@ -674,9 +674,10 @@ type SecurityConfig struct {
 }
 
 type MemoryConfig struct {
-	Enabled     bool   `yaml:"enabled,omitempty"`
-	Backend     string `yaml:"backend,omitempty"`
-	AutoExtract bool   `yaml:"auto_extract,omitempty"`
+	AgentManaged bool   `yaml:"agent_managed,omitempty"`
+	Enabled      bool   `yaml:"enabled,omitempty"`
+	Backend      string `yaml:"backend,omitempty"`
+	AutoExtract  bool   `yaml:"auto_extract,omitempty"`
 
 	LayeredEnabled  *bool  `yaml:"layered_enabled,omitempty"`
 	SemanticEnabled *bool  `yaml:"semantic_enabled,omitempty"`

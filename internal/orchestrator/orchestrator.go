@@ -1396,6 +1396,10 @@ func setupMemory(cfg *config.Config, agents map[string]*agent.Agent) *memory.Sto
 	}
 	dir := filepath.Join(root, config.ConfigDirName, "memory")
 	store := memory.NewStore(dir)
+	// Legacy records stay accessible without keyword injection.
+	if cfg.Memory.AgentManaged {
+		return store
+	}
 	for _, a := range agents {
 		prev := a.ContextPinsFn
 		a.ContextPinsFn = func(ctx context.Context) []model.Message {
@@ -1990,7 +1994,7 @@ func setupGraph(ctx context.Context, cfg *config.Config, dataDir, projectDir, us
 // Execute prepares and runs one task through the selected agent. It is the
 // shared path for blocking and streaming execution.
 func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (ExecutionResult, error) {
-	intent, hasIntent, err := memory.ParseIntent(request.Message)
+	intent, hasIntent, err := o.parseMemoryIntent(request.Message)
 	if err != nil {
 		return ExecutionResult{}, fmt.Errorf("parse memory intent: %w", err)
 	}
@@ -2409,7 +2413,7 @@ func (o *Orchestrator) executeBlockingWithRecovery(ctx context.Context, a *agent
 
 func (o *Orchestrator) applyMemoryIntent(ctx context.Context, intent memory.Intent) (*memory.IntentResult, error) {
 	result := &memory.IntentResult{Action: intent.Action, Category: intent.Category, RecordID: intent.RecordID}
-	if o.cfg == nil || !o.cfg.Memory.AutoExtract {
+	if o.cfg == nil || o.cfg.Memory.AgentManaged || !o.cfg.Memory.AutoExtract {
 		result.Reason = "auto_extract_disabled"
 		return result, nil
 	}
@@ -3022,7 +3026,7 @@ func (o *Orchestrator) SetApprovalHandler(handler tool.ApprovalFunc) {
 			// Preserve their allow policy after generic permission normalization;
 			// the registry still enforces explicit denials and handlers enforce
 			// scope isolation, semantic opt-in and explicit org publication.
-			if o.runtimeMemory != nil && isLayerMemoryTool(toolName) {
+			if o.runtimeMemory != nil && o.runtimeMemory.layers && isLayerMemoryTool(toolName) {
 				return true, nil
 			}
 			switch o.permissionChecker.CheckContext(ctx, toolName, args, o.permissionYolo.Load()) {

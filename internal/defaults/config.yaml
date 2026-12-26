@@ -28,9 +28,10 @@ tools:
 memory:
   enabled: true
   backend: "yaml"
-  # Explicit notes only. Opt in to recording outcomes and cross-project layers.
+  # Curated Markdown notes; no automatic task history or keyword recall.
+  agent_managed: true
   layered_enabled: false
-  auto_extract: true
+  auto_extract: false
 
 router:
   enabled: true

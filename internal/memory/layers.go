@@ -147,6 +147,15 @@ func OpenLayerStore(ctx context.Context, path string) (*LayerStore, error) {
 		return nil, fmt.Errorf("layer memory: begin schema: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS memory_notes (
+			tenant_id TEXT NOT NULL, scope TEXT NOT NULL, scope_id TEXT NOT NULL,
+			revision INTEGER NOT NULL, markdown TEXT NOT NULL, session_id TEXT NOT NULL,
+			PRIMARY KEY(tenant_id, scope, scope_id, revision)
+		) WITHOUT ROWID;
+		CREATE TRIGGER IF NOT EXISTS memory_notes_trim AFTER INSERT ON memory_notes BEGIN
+			DELETE FROM memory_notes WHERE tenant_id=new.tenant_id AND scope=new.scope
+				AND scope_id=new.scope_id AND revision <= new.revision-4;
+		END;
 		CREATE TABLE IF NOT EXISTS layer_memories (
 			row_id INTEGER PRIMARY KEY,
 			id TEXT NOT NULL UNIQUE,
@@ -190,6 +199,12 @@ func layerText(label, value string, maxBytes int, required bool) error {
 		return fmt.Errorf("layer memory: invalid %s (maximum %d UTF-8 bytes)", label, maxBytes)
 	}
 	return nil
+}
+
+// Validate checks host identities and budgets even when explicit layer tools are off.
+func (o LayerOptions) Validate() error {
+	_, err := normalizeLayerOptions(o)
+	return err
 }
 
 func normalizeLayerOptions(o LayerOptions) (LayerOptions, error) {

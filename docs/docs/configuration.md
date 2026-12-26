@@ -227,8 +227,9 @@ session:
 
 memory:
   enabled: true             # false: don't save or recall memories
-  layered_enabled: false    # opt in to database-backed outcome memory
-  auto_extract: true        # allow "remember: ..." messages in chat
+  agent_managed: true       # curate short user and project notes
+  layered_enabled: false    # opt in to explicit layer tools
+  auto_extract: false       # legacy chat commands when agent_managed is false
 ```
 
 Sessions are stored per project under `~/.chronos-code/projects/`. Manage them with `chronos-code session list | delete <id> | export <id> <file>`.

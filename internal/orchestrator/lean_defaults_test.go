@@ -31,8 +31,8 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer o.Close()
-	if o.runtimeMemory != nil || o.learningStore != nil {
-		t.Fatal("unexpected background persistence")
+	if !o.ManagedNotesEnabled() || cfg.Memory.AutoExtract || o.learningStore != nil {
+		t.Fatal("expected curated notes without background learning")
 	}
 	if _, err := o.MemoryStore().Add(memory.CategoryProject, "unrelated nebula note"); err != nil {
 		t.Fatal(err)
