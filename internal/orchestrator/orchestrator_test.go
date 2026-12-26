@@ -2652,3 +2652,42 @@ func TestSessionSummariesSkippedForSubagents(t *testing.T) {
 		t.Fatal("subagent received prior-session summaries")
 	}
 }
+
+func TestManualSkillIsInvisibleToLoaderAndNeedsGrantedTools(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	dir := filepath.Join(root, config.ConfigDirName, "skills", "ship")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("---\nname: ship\ndescription: prepare a release\ndisable-model-invocation: true\ntools_required: [file_read]\n---\nprivate workflow")
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &agent.Agent{ID: "coder", Tools: tool.NewRegistry(), Guardrails: guardrails.NewEngine(), Model: &skillContextTestProvider{}}
+	agents := map[string]*agent.Agent{"coder": a}
+	catalog := setupSkills(&config.Config{}, root, agents)
+	orch := &Orchestrator{agents: agents, active: "coder", skillCatalog: catalog}
+	ctx, err := orch.WithSkill(t.Context(), "ship")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orch.Execute(ctx, ExecutionRequest{Message: "prepare"}); err == nil || !strings.Contains(err.Error(), "missing required tools: file_read") {
+		t.Fatalf("unavailable manual skill: %v", err)
+	}
+	a.Tools.Register(&tool.Definition{Name: "file_read", Permission: tool.PermAllow, Handler: func(context.Context, map[string]any) (any, error) { return "", nil }})
+	if _, err := skillTool(a, catalog).Handler(t.Context(), map[string]any{"name": "ship"}); err == nil {
+		t.Fatal("model loaded a manual workflow")
+	}
+	for _, pin := range a.ContextPinsFn(t.Context()) {
+		if strings.Contains(pin.Content, "prepare a release") || strings.Contains(pin.Content, "private workflow") {
+			t.Fatal("manual skill was advertised")
+		}
+	}
+	for _, pin := range a.ContextPinsFn(ctx) {
+		if strings.Contains(pin.Content, "private workflow") {
+			return
+		}
+	}
+	t.Fatal("manual invocation did not load the workflow")
+}

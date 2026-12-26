@@ -1704,21 +1704,7 @@ func setupSkills(cfg *config.Config, root string, agents map[string]*agent.Agent
 			if prev != nil {
 				msgs = append(msgs, prev(ctx)...)
 			}
-			if childPins, dynamic := dynamicChildSkillPins(ctx, catalog); dynamic {
-				return append(msgs, childPins...)
-			}
-			listing, listed := skills.RenderCatalog(skills.Available(catalog, effectiveCapabilityManifest(ctx, a)), skillToolName)
-			content := listing
-			if selected, _ := ctx.Value(explicitSkillKey{}).(*skills.Skill); selected != nil {
-				content = strings.TrimSpace(skills.Render([]*skills.Skill{selected}) + "\n\n" + listing)
-				listed++
-			}
-			if content == "" {
-				contextSourceOmitted(ctx, ContextSourceSkills, ContextOmittedNotSelected)
-				return msgs
-			}
-			contextSourceSelected(ctx, ContextSourceSkills, listed, len(content), false)
-			return append(msgs, model.Message{Role: model.RoleSystem, Content: content})
+			return append(msgs, skillPins(ctx, a, catalog)...)
 		}
 	}
 	return catalog
@@ -2056,6 +2042,11 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 	}
 	ctx = withTaskContract(ctx, contract)
 	ctx = o.applyResolvedModel(ctx, agentID, request.Message)
+	if selected, _ := ctx.Value(explicitSkillKey{}).(*skills.Skill); selected != nil {
+		if why := skills.CapabilityRejection(selected, effectiveCapabilityManifest(ctx, a)); why != "" {
+			return ExecutionResult{}, fmt.Errorf("cannot run skill %q with agent %q: %s", selected.Name, agentID, why)
+		}
+	}
 	sessionID := request.SessionID
 	if sessionID == "" {
 		sessionID = o.sessionID(agentID)

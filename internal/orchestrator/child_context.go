@@ -43,31 +43,6 @@ func effectiveCapabilityManifest(ctx context.Context, a *agent.Agent) skills.Cap
 	return manifest
 }
 
-// dynamicChildSkillPins is the parent skill installer's request-local seam.
-// A dynamic child with no skill grant must not receive a loading obligation.
-func dynamicChildSkillPins(ctx context.Context, catalog []*skills.Skill) ([]model.Message, bool) {
-	child, ok := ctx.Value(childContextKey{}).(*childContext)
-	if !ok || child == nil {
-		return nil, false
-	}
-	manifest := effectiveCapabilityManifest(ctx, child.agent)
-	if _, granted := manifest.Tools[skillToolName]; !granted {
-		return nil, true
-	}
-	available := skills.Available(catalog, manifest)
-	child.skills = available
-	listing, listed := skills.RenderCatalog(available, skillToolName)
-	if selected, _ := ctx.Value(explicitSkillKey{}).(*skills.Skill); selected != nil && skills.Find(available, selected.Name) != nil {
-		listing = strings.TrimSpace(skills.Render([]*skills.Skill{selected}) + "\n\n" + listing)
-		listed++
-	}
-	if listing == "" {
-		return nil, true
-	}
-	contextSourceSelected(ctx, ContextSourceSkills, listed, len(listing), false)
-	return []model.Message{{Role: model.RoleSystem, Name: "harness-skill-catalog", Content: listing}}, true
-}
-
 // dynamicChildRunner mirrors the SDK's isolated builder, replacing only
 // registry-dependent pins, schema deferral and dispatch. Parent registries
 // remain the authorization boundary; agents and their locks are never copied.
