@@ -1,5 +1,49 @@
 # Tool latency and cost accounting
 
+## Interactive request and storage measurements
+
+Chronos keeps explicit graph, read, edit, execution and recovery tools because
+permissions, file freshness, plan mode and audit evidence depend on them. It
+moves secondary schemas behind discovery rather than moving those checks into
+shell instructions. See [the agent loop](docs/agent-loop.md).
+
+| Primary agent, isolated workspace | `0fbe8d6` | Lean defaults |
+|---|---:|---:|
+| Embedded primary prompt, estimated tokens | 667 | 304 |
+| Initial function schemas | 21 | 17 |
+| JSON bytes of the schema list | 14,938 | 12,680 |
+
+The prompt measurement excludes pinned policies, skills, history and tool
+schemas. The schema test captures an offline provider request, not billed
+usage. Recheck with:
+
+```sh
+go test -tags "$(make -s grammar-tags)" ./internal/eval ./internal/orchestrator   -run 'Test(PromptTokenBudget|InteractivePolicyBudget|EmbeddedInteractiveRequest)$' -v
+```
+
+### Why keep SQLite sessions?
+
+A local microbenchmark on an Apple M4 Pro, Go 1.27.5, compared the Chronos
+SQLite adapter with a prototype append-only JSONL event file. Medians of
+three runs, 350 ms per sample, with the same ~2 KiB tool payload and a fresh
+store per run:
+
+| Storage | Single append | Replay 200 events |
+|---|---:|---:|
+| SQLite, existing defaults | 462 µs | 719 µs |
+| SQLite, WAL + synchronous FULL | 69 µs | 794 µs |
+| JSONL, `File.Sync` per record | 3,837 µs | 1,421 µs |
+
+Appends used `AppendEvent` or `json.Encoder.Encode` on an open append handle
+followed by `Sync`. Replay used `ListEvents` or opened the file and decoded
+all records into the same event type. This is not a benchmark of the other
+agent, a durability equivalence test or an end-to-end speedup. Buffered writes,
+other filesystems and larger histories can produce different results. WAL
+traded a small replay slowdown against the previous SQLite mode for lower
+append latency. It keeps indexed history, idempotent event IDs and existing
+resume semantics without a second backend. Explicit DSNs keep their settings.
+Use managed WAL storage on local disk, not a network filesystem.
+
 ## Implemented optimizations
 
 - **Concurrent bounded reads/searches.** `incctx.Wrap` and `WrapGrep` mark

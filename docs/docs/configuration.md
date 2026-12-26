@@ -188,14 +188,22 @@ Set `models_catalog.auto_refresh: false` (or `CHRONOS_CODE_DISABLE_MODELS_FETCH=
 
 ```yaml
 session:
+  recall_prior_summaries: false
   auto_resume: false        # true: reopen your last conversation on start
 
 memory:
   enabled: true             # false: don't save or recall memories
+  layered_enabled: false    # opt in to database-backed outcome memory
   auto_extract: true        # allow "remember: ..." messages in chat
 ```
 
 Sessions are stored per project under `~/.chronos-code/projects/`. Manage them with `chronos-code session list | delete <id> | export <id> <file>`.
+
+See [Memory and sessions](./memory-and-sessions) for where notes and conversations live, what reaches the model and how to remove them.
+
+## Web search
+
+Off by default. [Connect Brave Search](./web-search) with `web_search.provider: brave` and `BRAVE_SEARCH_API_KEY`. Keep the key out of YAML.
 
 ## Hooks
 
@@ -238,7 +246,7 @@ Chronos Code can suggest improvements (a new skill, a refined agent, a project p
 
 ```yaml
 learning:
-  enabled: true      # false: stop creating new suggestions
+  enabled: false     # true: opt in to trace-based learning
 ```
 
 ## Housekeeping
@@ -252,6 +260,7 @@ Old sessions, logs and temporary files are cleaned up according to retention rul
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, … | Provider credentials |
 | `CHRONOS_CODE_PROVIDER`, `CHRONOS_CODE_MODEL` | Override the main agent's model |
 | `CHRONOS_CODE_DISABLE_MODELS_FETCH` | Stop automatic model catalog downloads |
+| `BRAVE_SEARCH_API_KEY` | Optional Brave Search API key |
 | `CHRONOS_CODE_DATA_HOME` | Store sessions and runtime data somewhere other than `~/.chronos-code` |
 
 ## Global flags

@@ -14,6 +14,9 @@ Add the switches to `.chronos-code/config.yaml` (one project) or `~/.chronos-cod
 memory:
   enabled: false                 # don't save or recall memories
 
+web_search:
+  provider: ""                  # disable the built-in search tool
+
 session:
   recall_prior_summaries: false  # don't bring summaries of earlier sessions into new ones
 
@@ -33,8 +36,8 @@ workspace:
 
 | Switch | Turn it off when… |
 |---|---|
-| `memory.enabled` | You don't want anything carried over between sessions |
-| `session.recall_prior_summaries` | Each session should start completely fresh |
+| `memory.enabled` | You don't want note recall or storage; [session history](./memory-and-sessions) is separate |
+| `session.recall_prior_summaries` | You don't want summaries from other sessions |
 | `learning.enabled` | You don't want suggestions at all |
 | `learning.pattern_injection` | Accepted patterns are giving unhelpful advice |
 | `mcp.discovery_enabled` | You're in CI, or you want no external tools |

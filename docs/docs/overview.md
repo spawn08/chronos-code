@@ -1,7 +1,6 @@
 ---
-slug: /
 sidebar_position: 1
-title: Introduction
+title: Feature overview
 description: Chronos Code is an AI coding agent for your terminal, configured with plain files you can commit.
 ---
 
@@ -10,9 +9,9 @@ description: Chronos Code is an AI coding agent for your terminal, configured wi
 [![CI](https://github.com/spawn08/chronos-code/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/spawn08/chronos-code/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/spawn08/chronos-code?sort=semver)](https://github.com/spawn08/chronos-code/releases/latest)
 
-**Chronos Code** is an AI coding agent that runs in your terminal. You describe what you want: fix a bug, add a feature, explain some code, review a change. It reads your project, proposes or makes the changes, runs your tests, and reports back. You approve anything risky before it happens.
+**Chronos Code** is an AI coding agent that runs in your terminal. You describe what you want: fix a bug, add a feature, explain some code, review a change. It reads your project, proposes or makes the changes, runs your tests, and reports back. You can review [tool permissions](./security) and [inspect each turn](./agent-loop).
 
-It ships as a single binary. Everything about how it behaves lives in plain YAML files that you can read, edit, and commit with your code.
+It ships as a single binary. You can customize its agents, tools and policies in YAML and commit shared settings with your code.
 
 ## What you can do with it
 

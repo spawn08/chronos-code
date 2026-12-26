@@ -1,0 +1,48 @@
+.home {width: min(1160px, 90%); margin: auto; padding-bottom: 4rem}
+.hero {display: grid; grid-template-columns: 1fr 1.12fr; gap: 6%; align-items: center; padding: clamp(3.2rem, 7vw, 6.8rem) 0}
+.eyebrow {font: 600 .77rem/1.5 var(--ifm-font-family-monospace); color: var(--ifm-color-primary); text-transform: uppercase; letter-spacing: .08em}
+.hero h1 {font-size: clamp(3.1rem, 5.3vw, 4.55rem); letter-spacing: -.063em; line-height: 1.04; margin: 1.2rem 0 1.4rem}
+.hero em {color: var(--ifm-color-primary); font-style: normal; display: block}
+.hero h1 + p {font-size: 1.16rem; line-height: 1.65; color: var(--muted); max-width: 28rem}
+.actions {display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; margin-top: 2rem}
+.actions a {padding: .62rem 1rem; font-weight: 600; color: var(--ifm-heading-color); border: 1px solid var(--edge); border-radius: .6rem}
+.actions a:first-child {background: #b94415; color: #fff; border-color: transparent}
+.actions span {margin-left: .5rem}
+.actions a:hover {text-decoration: none; box-shadow: 0 0 0 2px var(--ifm-color-primary)}
+.console {min-width: 0; background: #1d2130; color: #edf0fd; box-shadow: 0 24px 54px -24px #14192755; border-radius: 1rem; overflow: hidden; border: 1px solid #383d51}
+.bar, .prompt, .steps, .turn {padding-inline: clamp(1rem, 2.2vw, 1.85rem)}
+.bar {background: #282d3f; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: .85rem; font: .77rem/1.4 var(--ifm-font-family-monospace); color: #c7cee5}
+.bar span:last-child {color: #ffc3a2}
+.prompt {font-size: 1.07rem; line-height: 1.5; display: flex; gap: .75rem; padding-block: 1.5rem 1.2rem; font-weight: 500}
+.prompt b {color: #ff995d; font-size: 1.6rem; line-height: 1}
+.steps {display: grid; grid-template-columns: repeat(4, 1fr)}
+.steps button {color: #c3cbe2; font: 600 .92rem/2.8 var(--ifm-font-family-base); background: none; border: none; border-bottom: 2px solid #434b63; cursor: pointer}
+.steps button:hover {color: white; background: #2a3042}
+.steps button[aria-pressed='true'] {color: #ffac78; border-color: currentColor}
+.steps button:focus-visible {outline-color: white}
+.turn {padding-block: 1.25rem 1.5rem; font-size: .94rem; line-height: 1.5; min-height: 16.2rem; display: flex; flex-direction: column}
+.turn code, .turn pre {background: transparent; border: none; color: #95e1c4; padding: 0; font-size: .86rem; overflow-wrap: anywhere}
+.turn pre {white-space: pre-wrap; margin: .7rem 0 1.1rem; color: white; min-height: 4rem; line-height: 1.5}
+.turn p {color: #ced4e8; margin-bottom: 1.2rem}
+.control {display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-top: auto; color: #c2c9de; font-size: .83rem}
+.control code {padding: .18rem .45rem; background: #31374a; color: #ffc499}
+.home h2 {font-size: 1.7rem; letter-spacing: -.035em}
+.guides {display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem}
+.guides a {padding: 1.4rem; border-radius: .85rem; border: 1px solid var(--edge); color: var(--muted); line-height: 1.55; font-size: .97rem}
+.guides strong {display: flex; justify-content: space-between; gap: .5rem; font-size: 1.09rem; margin-bottom: .45rem; color: var(--ifm-heading-color); letter-spacing: -.02em}
+.guides span {color: var(--ifm-color-primary)}
+.guides a:hover {background: var(--wash); text-decoration: none; border-color: var(--ifm-color-primary)}
+.references {display: flex; flex-wrap: wrap; gap: .7rem 1.5rem; margin-top: 2.3rem; font-size: .94rem}
+@media (max-width: 960px) {
+  .hero {grid-template-columns: minmax(0, 1fr); gap: 2.2rem}
+  .hero h1 {font-size: clamp(2.65rem, 9vw, 4.3rem)}
+  .hero h1 + p {max-width: 38rem}
+  .guides {grid-template-columns: repeat(2, 1fr)}
+}
+@media (max-width: 600px) {
+  .guides {grid-template-columns: 1fr}
+  .actions a {font-size: .92rem; padding-inline: .74rem}
+  .turn code, .turn pre {font-size: .77rem}
+  .bar {font-size: .67rem}
+  .steps button {font-size: .83rem; line-height: 3.35}
+}

@@ -17,6 +17,7 @@ Chronos Code can read your code freely, but it asks before it changes things. Th
 | Editing or creating files | Asks |
 | Running shell commands | Asks, except a few safe ones such as `go test` |
 | Tools from external (MCP) servers | Asks |
+| [Web search](./web-search) | Off unless configured; asks before sending a query |
 | Dangerous commands (`sudo`, `rm -rf /`, piping downloads into a shell) | Always refused |
 | Secrets and sensitive files (`.env`, `*.pem`, `*.key`, `credentials*`, `secrets/`) | Always refused |
 | Files outside your project | Refused |
