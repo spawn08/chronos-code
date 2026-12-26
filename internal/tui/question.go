@@ -154,7 +154,7 @@ func (m *appModel) handleQuestionKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *appModel) renderQuestionModal() string {
 	d := m.approval.question
 	q := d.questions[d.index]
-	width := max(1, m.width-inputBoxBorderWidth-inputBoxPaddingWidth)
+	width := max(1, m.width-inputBoxPaddingWidth)
 	d.input.SetWidth(max(1, width-2))
 	header := truncateToWidth(fmt.Sprintf("Question %d/%d", d.index+1, len(d.questions)), width)
 	lines := strings.Split(truncateApprovalDetails(ansi.Hardwrap(q.Question, width, true), 3), "\n")
@@ -213,5 +213,5 @@ func (m *appModel) renderQuestionModal() string {
 	if width < 30 {
 		help = "enter · esc cancel"
 	}
-	return styleApprovalModal.Width(max(1, m.width-inputBoxBorderWidth)).Render(styleHeader.Render(header) + "\n" + body + "\n" + styleDim.Render(truncateToWidth(help, width)))
+	return styleApprovalModal.Width(max(1, m.width)).Render(styleHeader.Render(header) + "\n" + body + "\n" + styleDim.Render(truncateToWidth(help, width)))
 }

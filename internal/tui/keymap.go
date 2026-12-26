@@ -16,6 +16,7 @@ type keyMap struct {
 	Submit         key.Binding
 	HistoryPrev    key.Binding
 	HistoryNext    key.Binding
+	Find           key.Binding
 	ReverseSearch  key.Binding
 	Quit           key.Binding
 	AgentPicker    key.Binding
@@ -32,6 +33,7 @@ var keys = keyMap{
 	Submit:         key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "send message")),
 	HistoryPrev:    key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "previous message")),
 	HistoryNext:    key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "next message")),
+	Find:           key.NewBinding(key.WithKeys("ctrl+f"), key.WithHelp("ctrl+f", "find in transcript")),
 	ReverseSearch:  key.NewBinding(key.WithKeys("ctrl+r"), key.WithHelp("ctrl+r", "search history")),
 	Quit:           key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "quit")),
 	AgentPicker:    key.NewBinding(key.WithKeys("ctrl+a"), key.WithHelp("ctrl+a", "agent picker")),
@@ -134,6 +136,7 @@ Keys:
   ctrl+j             Insert newline
   up / down          Select completion, otherwise recall message history
   ctrl+r             Search message history
+  ctrl+f             Find in transcript; enter next, ↑ previous, esc close
   ctrl+y, ctrl+shift+c Copy the current response (visible output if none)
   ctrl+shift+x       Copy the last fenced code block from the reply
   ctrl+o             Expand or collapse tool inputs, results, and edit previews

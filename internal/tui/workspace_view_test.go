@@ -73,3 +73,58 @@ func TestCommandPaletteSearchStageAndInterrupt(t *testing.T) {
 		t.Fatal("interrupt lost draft or quit")
 	}
 }
+
+func TestFindSnapshotNavigatesAndPreservesDraft(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 65, Height: 12})
+	m.input.SetValue("unfinished draft")
+	m.appendSystem("first [a]." + strings.Repeat("\nmore lines", 20) + "\nlast [A].")
+	m.refreshViewport()
+	m.handleKey(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	m.Update(tea.PasteMsg{Content: "[a]."})
+	v := m.inspection
+	if v == nil || v.matches != 2 || !strings.Contains(v.View(), "first") {
+		t.Fatalf("initial match: %s", m.View().Content)
+	}
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(v.View(), "last") {
+		t.Fatal(v.View())
+	}
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyUp})
+	if !strings.Contains(v.View(), "first") {
+		t.Fatal(v.View())
+	}
+	m.Update(tea.WindowSizeMsg{Width: 42, Height: 11})
+	if v.matches != 2 || lipgloss.Height(m.View().Content) > 11 {
+		t.Fatal(v.View())
+	}
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspection != nil || m.input.Value() != "unfinished draft" {
+		t.Fatal("lost draft on close")
+	}
+}
+
+func TestWorkspaceComposerAndMenuLayout(t *testing.T) {
+	m := newTestAppModel(t)
+	m.announcedSession = ""
+	m.workDir = `C:\Users\dev\projects\工作\editor`
+	m.operational.Branch = "feature/native-command-runner"
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	screen := ansi.Strip(m.View().Content)
+	if strings.Index(screen, "Branch:") < strings.Index(screen, "ctrl+/ commands") || !strings.Contains(screen, "editor") {
+		t.Fatalf("checkout missing or above composer:\n%s", screen)
+	}
+	m.input.SetValue("/mo")
+	m.resizeViewport()
+	if menu := ansi.Strip(m.bottomView); !strings.Contains(menu, "› /model") || !strings.Contains(menu, "switch the active model") {
+		t.Fatal(menu)
+	}
+	m.input.SetValue("/")
+	for h := 8; h <= 22; h++ {
+		m.Update(tea.WindowSizeMsg{Width: 41, Height: h})
+		m.handleKey(tea.KeyPressMsg{Code: tea.KeyUp})
+		if view := m.View().Content; lipgloss.Width(view) > 41 || lipgloss.Height(view) > h || !strings.Contains(view, "›") {
+			t.Fatalf("menu at height %d:\n%s", h, ansi.Strip(view))
+		}
+	}
+}

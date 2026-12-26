@@ -1542,6 +1542,19 @@ func TestModelPickerLiveMsgIgnoredWhenPickerDismissed(t *testing.T) {
 	}
 }
 
+// Bubble Tea dispatches the timer and tool separately. Deliver both initial
+// messages without following the timer chain in the unit test.
+func deliverShellCommand(m *appModel, cmd tea.Cmd) {
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, run := range batch {
+			m.Update(run())
+		}
+		return
+	}
+	m.Update(msg)
+}
+
 func TestShellEscapeUsesRegisteredShellWithoutDirectExecution(t *testing.T) {
 	m := newTestAppModel(t)
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
@@ -1574,7 +1587,7 @@ func TestShellEscapeUsesRegisteredShellWithoutDirectExecution(t *testing.T) {
 		t.Fatalf("history = %q, want !%s", prev, command)
 	}
 
-	_, _ = m.Update(cmd())
+	deliverShellCommand(m, cmd)
 	if !called {
 		t.Fatal("!command did not use the active agent shell tool")
 	}
@@ -1606,7 +1619,7 @@ func TestShellEscapePassesWorkspaceToRegisteredShell(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("!pwd did not return a run command")
 	}
-	_, _ = m.Update(cmd())
+	deliverShellCommand(m, cmd)
 	got := strings.Join(m.blocks, "\n")
 	if !strings.Contains(got, root) {
 		t.Fatalf("pwd output %q, want workspace %q", got, root)

@@ -135,3 +135,27 @@ func TestToolActivityUpdatesBusyFooterAndInstructionDeferrals(t *testing.T) {
 		t.Fatalf("model state = %s", m.workLabel)
 	}
 }
+
+func TestLocalCommandOwnsCancelAndQueuesFollowup(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 20})
+	m.input.SetValue("!git status")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	ctx := m.turnCtx
+	if cmd == nil || ctx == nil || !m.spinnerRunning || !strings.Contains(m.bottomView, "ctrl+c stop") {
+		t.Fatalf("command not active: %s", m.bottomView)
+	}
+	m.input.SetValue("follow-up message")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.sending || len(m.queuedMessages) != 1 {
+		t.Fatal("started a second turn before the command ended")
+	}
+	_, cmd = m.Update(tea.KeyPressMsg{Mod: tea.ModCtrl, Code: 'c'})
+	if cmd != nil || ctx.Err() == nil {
+		t.Fatal("ctrl+c did not cancel just the command")
+	}
+	m.Update(shellDoneMsg{err: ctx.Err()})
+	if m.shellPending != 0 || m.turnInterrupted || !m.sending || len(m.queuedMessages) != 0 {
+		t.Fatal("queued follow-up did not start cleanly")
+	}
+}
