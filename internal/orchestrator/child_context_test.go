@@ -141,11 +141,7 @@ func TestDynamicChildRicherGrantCatalogAndDispatch(t *testing.T) {
 	parent.Tools.Register(skillTool(parent, catalog))
 	previous := parent.ContextPinsFn
 	parent.ContextPinsFn = func(ctx context.Context) []model.Message {
-		pins := previous(ctx)
-		if childPins, dynamic := dynamicChildSkillPins(ctx, catalog); dynamic {
-			return append(pins, childPins...)
-		}
-		return pins
+		return append(previous(ctx), skillPins(ctx, parent, catalog)...)
 	}
 	runner := &dynamicChildRunner{parent: parent}
 	result, err := runner.Run(tool.WithEffectGrant(context.Background(), tool.EffectRead), harness.SubAgentSpec{Name: "reader", SystemPrompt: "Read directly when feasible", ToolNames: []string{"file_read", "discover_tools", "call_tool", "skill"}}, "inspect")

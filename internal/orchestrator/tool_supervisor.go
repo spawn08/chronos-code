@@ -383,8 +383,11 @@ func (o *Orchestrator) installToolSupervision(a *agent.Agent) {
 		a.Tools.Register(&wrapped)
 	}
 	for _, name := range []string{"await_tool", "cancel_tool"} {
-		name := name
-		a.Tools.Register(&tool.Definition{Name: name, Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead}, Description: "Collect or request cancellation of an already-authorized background tool/subagent. timeout_ms bounds this wait only. Completed receipts survive host restart; interrupted effects must be reconciled, never blindly repeated.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"tool_run_id": map[string]any{"type": "string", "pattern": "^run-[A-Za-z0-9]+$"}, "timeout_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 120000}}, "required": []string{"tool_run_id"}}, Handler: func(ctx context.Context, args map[string]any) (any, error) {
+		description := "Collect a background tool or subagent result. timeout_ms limits this wait only. Completed results survive restart."
+		if name == "cancel_tool" {
+			description = "Request cancellation of a background tool or subagent. Reconcile effects before retrying."
+		}
+		a.Tools.Register(&tool.Definition{Name: name, Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead}, Description: description, Parameters: map[string]any{"type": "object", "properties": map[string]any{"tool_run_id": map[string]any{"type": "string", "pattern": "^run-[A-Za-z0-9]+$"}, "timeout_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 120000}}, "required": []string{"tool_run_id"}}, Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			id, _ := args["tool_run_id"].(string)
 			if _, err := artifactPath(id); err != nil {
 				return nil, err

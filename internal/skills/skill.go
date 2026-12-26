@@ -108,6 +108,7 @@ func ParseSources(value string) (Sources, error) {
 // SKILL.md frontmatter schema) and a markdown body injected verbatim when
 // selected.
 type Skill struct {
+	ManualOnly    bool
 	Name          string
 	Version       string
 	Description   string
@@ -210,6 +211,7 @@ func unknownBundledField(entry *yaml.Node) string {
 // skillMDFrontmatter mirrors the SKILL.md frontmatter schema from
 // ROADMAP.md §5.1.
 type skillMDFrontmatter struct {
+	ManualOnly    bool           `yaml:"disable-model-invocation"`
 	Name          string         `yaml:"name"`
 	Description   string         `yaml:"description"`
 	Version       string         `yaml:"version"`
@@ -230,7 +232,8 @@ type skillMDFrontmatter struct {
 // Other keys (for example Claude Code's "user-invocable") are ignored with a
 // warning so skills written for other agents still load.
 var knownSkillMDFields = map[string]bool{
-	"name": true, "description": true, "version": true, "triggers": true,
+	"disable-model-invocation": true,
+	"name":                     true, "description": true, "version": true, "triggers": true,
 	"model_hint": true, "tools_required": true, "license": true,
 	"compatibility": true, "metadata": true, "allowed-tools": true,
 }
@@ -287,6 +290,7 @@ func parseSkillMD(data []byte) (*Skill, []string, error) {
 		return nil, nil, fmt.Errorf("skills: SKILL.md has %d required tools; maximum is %d", len(meta.ToolsRequired), MaxToolsRequired)
 	}
 	skill := &Skill{
+		ManualOnly:    meta.ManualOnly,
 		Name:          meta.Name,
 		Version:       meta.Version,
 		Description:   meta.Description,

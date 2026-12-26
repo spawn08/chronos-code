@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/spawn08/chronos/engine/model"
 	"github.com/spawn08/chronos/engine/tool"
 	"github.com/spawn08/chronos/sdk/agent"
 
@@ -50,4 +51,36 @@ func skillTool(a *agent.Agent, catalog []*skills.Skill) *tool.Definition {
 			return result, nil
 		},
 	}
+}
+
+// skillPins uses the same manifest for discovery as the loader does for execution.
+func skillPins(ctx context.Context, a *agent.Agent, catalog []*skills.Skill) []model.Message {
+	manifest := effectiveCapabilityManifest(ctx, a)
+	child, _ := ctx.Value(childContextKey{}).(*childContext)
+	var listing string
+	var listed int
+	if _, granted := manifest.Tools[skillToolName]; granted {
+		available := skills.Available(catalog, manifest)
+		if child != nil {
+			child.skills = available
+		}
+		listing, listed = skills.RenderCatalog(available, skillToolName)
+	}
+	var pins []model.Message
+	if listing != "" {
+		pins = append(pins, model.Message{Role: model.RoleSystem, Name: "harness-skill-catalog", Content: listing})
+	}
+	size := len(listing)
+	if selected, _ := ctx.Value(explicitSkillKey{}).(*skills.Skill); child == nil && selected != nil && skills.CapabilityRejection(selected, manifest) == "" {
+		content := skills.Render([]*skills.Skill{selected})
+		pins = append(pins, model.Message{Role: model.RoleSystem, Name: "harness-selected-skill", Content: content})
+		listed++
+		size += len(content)
+	}
+	if size == 0 {
+		contextSourceOmitted(ctx, ContextSourceSkills, ContextOmittedNotSelected)
+	} else {
+		contextSourceSelected(ctx, ContextSourceSkills, listed, size, false)
+	}
+	return pins
 }

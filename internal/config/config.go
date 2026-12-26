@@ -56,6 +56,7 @@ type Config struct {
 	Session      SessionConfig               `yaml:"session,omitempty"`
 	MCP          MCPConfig                   `yaml:"mcp,omitempty"`
 	Workspace    WorkspaceConfig             `yaml:"workspace,omitempty"`
+	WebSearch    WebSearchConfig             `yaml:"web_search,omitempty"`
 	Tools        ToolsConfig                 `yaml:"tools,omitempty"`
 	Learning     LearningConfig              `yaml:"learning,omitempty"`
 	Verification VerificationConfig          `yaml:"verification,omitempty"`
@@ -484,12 +485,35 @@ func (c IndexerConfig) PrefetchTokensOrDefault() int {
 	return max(0, *c.PrefetchTokens)
 }
 
+// WebSearchConfig selects a fixed provider. Credentials are environment-only.
+type WebSearchConfig struct {
+	Provider string `yaml:"provider,omitempty"`
+}
+
+func (c *WebSearchConfig) UnmarshalYAML(node *yaml.Node) error {
+	var options map[string]string
+	if err := node.Decode(&options); err != nil {
+		return fmt.Errorf("web_search: expected a provider mapping")
+	}
+	for key := range options {
+		if key != "provider" {
+			return fmt.Errorf("web_search: only provider is supported")
+		}
+	}
+	if provider := options["provider"]; provider != "" && provider != "brave" {
+		return fmt.Errorf("web_search.provider must be brave or empty")
+	}
+	c.Provider = options["provider"]
+	return nil
+}
+
 // ToolsConfig controls cross-cutting tool behavior.
 type ToolsConfig struct {
 	// CompressionThresholdTokens is the token size above which a tool result
 	// is evicted to storage and replaced with a preview (PRD P1-006).
 	CompressionThresholdTokens int      `yaml:"compression_threshold_tokens,omitempty"`
 	DeferredSchemas            bool     `yaml:"deferred_schemas,omitempty"`
+	ShellFirst                 bool     `yaml:"shell_first,omitempty"`
 	CoreTools                  []string `yaml:"core_tools,omitempty"`
 	Journal                    bool     `yaml:"journal,omitempty"`
 	YieldMilliseconds          int      `yaml:"yield_ms,omitempty"`
@@ -633,9 +657,12 @@ func (c *VerificationConfig) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type RouterConfig struct {
-	Enabled      bool              `yaml:"enabled,omitempty"`
-	Model        agent.ModelConfig `yaml:"model,omitempty"`
-	BudgetTokens int               `yaml:"budget_tokens,omitempty"`
+	// AdaptiveEffort maps request scope to a level only in explicit auto mode.
+	AdaptiveEffort map[string]string `yaml:"adaptive_effort,omitempty"`
+	LLMFallback    bool              `yaml:"llm_fallback,omitempty"`
+	Enabled        bool              `yaml:"enabled,omitempty"`
+	Model          agent.ModelConfig `yaml:"model,omitempty"`
+	BudgetTokens   int               `yaml:"budget_tokens,omitempty"`
 }
 
 type SecurityConfig struct {
@@ -657,8 +684,8 @@ type MemoryConfig struct {
 	MaxRecords          int `yaml:"max_records,omitempty"`
 }
 
-// LayeredMemoryEnabled defaults layered memory on. Enabled remains the master
-// memory switch and must also be honored by callers.
+// LayeredMemoryEnabled preserves the legacy zero-value behavior for programmatic
+// callers. The bundled YAML opts out; Enabled remains the master switch.
 func (c MemoryConfig) LayeredMemoryEnabled() bool {
 	return c.LayeredEnabled == nil || *c.LayeredEnabled
 }
@@ -676,8 +703,8 @@ type SessionConfig struct {
 	ContextReport        *bool `yaml:"context_report,omitempty"`
 }
 
-// RecallPriorSummariesEnabled keeps cross-session context enabled unless an
-// operator explicitly turns it off for rollback.
+// RecallPriorSummariesEnabled preserves legacy programmatic callers. The bundled
+// YAML requires an explicit opt-in to cross-session summaries.
 func (c SessionConfig) RecallPriorSummariesEnabled() bool {
 	return c.RecallPriorSummaries == nil || *c.RecallPriorSummaries
 }
@@ -1075,6 +1102,7 @@ func mergeConfig(base, overlay *Config, source string) {
 	mergeTypedSection(&base.Memory, overlay.Memory, overlay.set, "memory")
 	mergeTypedSection(&base.Session, overlay.Session, overlay.set, "session")
 	mergeTypedSection(&base.Workspace, overlay.Workspace, overlay.set, "workspace")
+	mergeTypedSection(&base.WebSearch, overlay.WebSearch, overlay.set, "web_search")
 	mergeTypedSection(&base.Tools, overlay.Tools, overlay.set, "tools")
 	mergeTypedSection(&base.Learning, overlay.Learning, overlay.set, "learning")
 	mergeTypedSection(&base.Verification, overlay.Verification, overlay.set, "verification")

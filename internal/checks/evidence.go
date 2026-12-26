@@ -131,6 +131,15 @@ func (r *repository) lang(name string) language {
 	return language{}
 }
 
+// Only direct, unfiltered unittest discovery. Unlike pytest, unittest can
+// exit zero for an empty suite; a pass also requires a runner summary.
+var unittestCommand = regexp.MustCompile(`^[ \t]*(?:PYTHONDONTWRITEBYTECODE=1[ \t]+)?python3?(?:[ \t]+-B)?[ \t]+-m[ \t]+unittest` +
+	`(?:[ \t]+discover(?:[ \t]+(?:-s|--start-directory)[ \t]+(\.|(?:\./)?[a-zA-Z0-9_][a-zA-Z0-9_/-]*))?)?` +
+	`(?:[ \t]+(?:-v|--verbose|-q|--quiet))?[ \t]*$`)
+
+// IsUnittest checks the original shell input, never a segment of a compound.
+func IsUnittest(command string) bool { return unittestCommand.MatchString(command) }
+
 // Infer recognizes only literal, single verification commands. Unknown selectors
 // never produce scopes. cwd is absolute or workspace-relative; empty means '.'.
 func Infer(ctx context.Context, workspace, cwd, command string) (CommandEvidence, error) {
@@ -156,6 +165,26 @@ func Infer(ctx context.Context, workspace, cwd, command string) (CommandEvidence
 	tokens, ok := words(command, r.reg.Limits.CommandBytes)
 	if !ok {
 		return CommandEvidence{}, nil
+	}
+	if match := unittestCommand.FindStringSubmatch(command); match != nil {
+		start := match[1]
+		if start == "" {
+			start = "."
+		}
+		// -m searches the working directory before the standard library.
+		for _, name := range []string{"unittest.py", "unittest.pyc", "unittest"} {
+			if local, err := r.stat(join(dir, name)); err != nil || local != nil {
+				return CommandEvidence{}, err
+			}
+		}
+		evidence, err := r.base(dir, "python", "python-test")
+		if err != nil {
+			return evidence, err
+		}
+		s, known, err := r.scope(dir, start)
+		// A start-directory selector cannot certify siblings or a symlink target.
+		known = known && s.Kind == execution.ScopeDirectory && s.Path == join(dir, start)
+		return finish(evidence, []execution.Scope{s}, known, err)
 	}
 	tokens, ok = normalize(tokens)
 	if !ok {

@@ -39,15 +39,14 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 		"working_dir": map[string]any{"type": "string"},
 	}
 	if shells != nil {
-		description = "Run a command with sh -c in the workspace (working_dir sets the directory; cd does not persist between calls). " +
-			"The call waits up to block_until_ms (default 30000). A command still running then is NOT killed: it continues in the background and the result has status running, a shell_id and its output so far. " +
-			"Use await_shell to wait for it (with a pattern to return early) and kill_shell to stop it; never poll with sleep or by re-reading logs. Set block_until_ms to 0 to start servers and watchers directly in the background. " +
-			"Output is the last 30 KiB; the full output is in log_path. Do not run interactive programs; use --no-pager for git."
+		description = "Run noninteractive sh -c in working_dir or the workspace; cd does not persist. " +
+			"Background jobs return shell_id: await_shell to wait (optionally for a pattern), kill_shell to stop. Never poll with sleep. " +
+			"Returns the last 30 KiB; full output in log_path."
 		properties["block_until_ms"] = map[string]any{
 			"type":        "integer",
 			"minimum":     0,
 			"maximum":     timeout.Milliseconds(),
-			"description": "How long to wait before returning while the command keeps running in the background (default 30000)",
+			"description": "Wait in ms before yielding to background (default 30000; 0 for servers/watchers)",
 		}
 		properties["description"] = map[string]any{
 			"type":        "string",

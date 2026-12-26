@@ -33,7 +33,7 @@ func TestRecoveryCompactionRetainsLateToolFindingThroughSDK(t *testing.T) {
 	o.installArtifacts(a)
 	o.installWorkingContext(a)
 	calls := 0
-	finding := strings.Repeat("ordinary output ", 160) + "CRITICAL_LATE_FINDING"
+	finding := strings.Repeat("ordinary output ", 80) + "OMITTED_MIDDLE" + strings.Repeat("ordinary output ", 80) + "CRITICAL_LATE_FINDING"
 	a.Tools.Register(&tool.Definition{Name: "audit", Handler: func(context.Context, map[string]any) (any, error) { calls++; return finding, nil }})
 	wrapToolResultCap(a)
 	audit, _ := a.Tools.Get("audit")
@@ -67,8 +67,8 @@ func TestRecoveryCompactionRetainsLateToolFindingThroughSDK(t *testing.T) {
 	}
 	prompt := provider.request(0)
 	encoded, _ := json.Marshal(prompt.Messages)
-	if !strings.Contains(string(encoded), id) || strings.Contains(string(encoded), "CRITICAL_LATE_FINDING") {
-		t.Fatalf("fixture did not exercise SDK prefix truncation: %s", encoded)
+	if !strings.Contains(string(encoded), id) || !strings.Contains(string(encoded), "CRITICAL_LATE_FINDING") || strings.Contains(string(encoded), "OMITTED_MIDDLE") {
+		t.Fatalf("summary must retain both the reference and outcome but omit the middle: %s", encoded)
 	}
 	for _, term := range []string{"constraints", "versions/hashes", "accepted checks", "failed hypotheses", "active tasks/shells", "next action"} {
 		if !strings.Contains(prompt.Messages[0].Content, term) {
@@ -303,7 +303,7 @@ func TestRecoveryReductionFailsClosedWhenArtifactWriteFails(t *testing.T) {
 	if err := h.Before(ctx, &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}); err == nil || !reflect.DeepEqual(original, req.Messages) {
 		t.Fatal("summary input changed despite source artifact failure")
 	}
-	if _, err := renderContextTail(ctx, nil, []contextTailBlock{{"recall", full}}, store); err == nil {
+	if _, err := renderContextBlock(ctx, nil, []contextTailBlock{{"recall", full}}, store, maxWorkingContextBytes); err == nil {
 		t.Fatal("tail reduction ignored artifact write failure")
 	}
 }
@@ -331,7 +331,7 @@ func TestRecoveryTailTruncationAdvertisesRecoverableBlock(t *testing.T) {
 	a := pipelineAgent(t)
 	ctx := storage.WithSession(context.Background(), "tail-artifact")
 	full := strings.Repeat("remembered state ", 1000) + "LATE_TASK_STATE"
-	tail, err := renderContextTail(ctx, []model.Message{{Role: model.RoleUser, Content: "latest"}}, []contextTailBlock{{"turn-recall", full}}, a.Storage)
+	tail, err := renderContextBlock(ctx, []model.Message{{Role: model.RoleUser, Content: "latest"}}, []contextTailBlock{{"turn-recall", full}}, a.Storage, maxWorkingContextBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

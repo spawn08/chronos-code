@@ -1,206 +1,205 @@
 ---
 sidebar_position: 3
 title: Using Chronos Code
-description: The day-to-day workflow in the interactive app, including plan mode, approvals, sessions and commands.
+description: Learn what to type in the terminal app, when to approve a tool, how to inspect a turn and how to manage context.
 ---
 
 # Using Chronos Code
 
-Run `chronos-code` in your project folder to open the interactive app. This page covers everything you need for daily work.
+Run `chronos-code` in your project folder. **A turn** starts when you send a request. The agent can read files, call tools and use their results to decide what to do next before it replies. You can watch, steer or interrupt that work. For a guided example, [fix a bug and test it](./getting-started).
+
+| Type this in the app | What happens |
+|---|---|
+| `Where is the shipping threshold defined?` | Ask the active agent. |
+| `Explain @shipping.cjs` | Include a file excerpt with your question. |
+| `@reviewer Check the shipping tests for missing cases` | Switch agents and send the request. |
+| `/help` | Show commands and shortcuts. |
+| `!git status --short` | Run a workspace command yourself, subject to policy. |
 
 ## Asking for work
 
-Write requests the way you'd brief a colleague: say what you want, where, and how you'll know it's done.
+Give the agent an observed result, the result you want and a way to check it. If you aren't sure what's wrong yet, start with a question in [plan mode](#plan-mode).
 
 ```text
-The /orders endpoint returns 500 when the cart is empty. Find out why, fix it,
-and add a regression test. Run the order tests when you're done.
+The orders endpoint returns 500 for an empty cart. It should return 400.
+Add a regression test, fix only the empty-cart path, and run the order tests.
+Report the command and result.
 ```
-
-Chronos Code explores the code, makes changes, runs checks, and summarizes what it did. For bigger or riskier work, use [plan mode](#plan-mode).
 
 ### Point at files with `@`
 
-Mention a file anywhere in your message to attach it:
+Type `@` and a project-relative path. Use `↑` / `↓` to select a completion and `Tab` to accept it.
 
 ```text
-Why does @internal/config/load.go ignore the user config on Windows?
+Compare @shipping.cjs with @shipping.test.cjs. Which input would catch a change from >= to >?
 ```
 
-You can attach up to 8 files per message, with paths relative to your project. Text is also extracted from `.pdf` and `.docx` files. Large pastes are collapsed into a short placeholder so your input stays readable.
+A mention includes **an excerpt**, not necessarily the whole file. Up to eight files share an input budget, with at most 1 KiB per file. The attachment receipt shows what's included, truncated or omitted. For a long file, name the function or line range you want the agent to read. Chronos Code can also extract text from PDF and DOCX files.
+
+Large pastes appear as placeholders while you compose. You can delete a placeholder before sending. If the request exceeds the inline budget, Chronos Code saves the full request as an artifact and gives the agent a reference to read.
 
 ### Call a specialist
 
-Start your message with `@` and an agent name to hand the conversation to that specialist:
+Start a message with a known agent name to switch to it:
 
 ```text
-@reviewer look at my last commit for bugs and security issues
-@debugger TestCheckout fails intermittently, find out why
-@explainer walk me through how caching works here
+@debugger TestCheckout fails intermittently. Find what state leaks between cases.
 ```
 
-The specialist **stays active** for the following messages. Switch back with `@chronos-code …`, `/agent chronos-code`, or pick an agent with `Ctrl+A`. Run `/agents` to list all agents, including your own [custom agents](./agents-and-skills).
+The specialist **stays active**. Check with `/agent`, list choices with `/agents`, or switch back with `/agent chronos-code`. To get a separate opinion without switching, use a [subagent](./agents-and-skills):
 
-You don't have to name specialists. The main agent delegates to them on its own when it makes sense.
+```text
+/subagent reviewer Check the working tree for missing boundary tests. Report findings only.
+```
 
 ## Plan mode
 
-Plan mode separates thinking from doing. Use it for anything that touches several files, changes behavior, or that you'd want to review before it happens.
+Use `/plan on` **before** sending a task, or launch `chronos-code --plan-mode`. The agent can investigate but can't edit project files or run shell commands. A plain question needs no plan. For an implementation request, look for **Plan ready for review**.
 
-1. Turn it on with `/plan on`. The status bar shows `plan`. To start in plan mode, launch with `chronos-code --plan-mode`.
-2. Describe the task. Chronos Code investigates using read-only tools. It can't edit files or run commands in this phase.
-3. When it has a plan, you'll see it in the conversation with a review prompt:
+| Key at plan review | Result |
+|---|---|
+| `y` or `Enter` | Turn off plan mode and start implementation automatically in the next turn. Normal tool permissions apply. |
+| `n` or `Esc` | Stay in plan mode. Send your feedback as the next message. |
+| `a` | Approve and also allow `file_write` calls for the session. Other tools can still ask. |
 
-   | Key | What happens |
-   |---|---|
-   | `y` | Approve. Plan mode turns off and implementation starts right away. |
-   | `a` | Approve, and also allow file edits without asking for the rest of the session |
-   | `n` | Keep planning. Type your feedback and it revises the plan. |
+For example, after `n`, try: `Keep the public API unchanged. Show how the old client will be tested.`
 
-4. After approval, Chronos Code implements the plan step by step. You can still approve or deny individual commands as usual.
-
-If you ask a plain question in plan mode, it just answers. It only asks for approval when it has a plan to implement. Turn plan mode off manually at any time with `/plan off`. Run `/plan` to see the current state.
-
-:::tip
-Plan mode works well together with `@planner` or `@architect` when you want a second opinion on the approach before anything is written.
-:::
+`/plan` shows the current mode. `/plan off` leaves planning without approving a plan or starting implementation. In [headless runs](./headless#plan-first-then-implement), plans are approved automatically.
 
 ## Approvals
 
-By default, Chronos Code reads freely but asks before it edits files, runs most shell commands, or uses external (MCP) tools.
+**Permission Required** is about a specific tool call. Check the tool name, path, arguments or command before responding. The default policy allows ordinary reads and some commands such as `go test` without a prompt. It normally asks for writes, other shell commands and external tool calls.
 
-| Key | Meaning |
+| Key at a tool prompt | Result |
 |---|---|
-| `y` / `Enter` | Allow once |
-| `a` | Allow this tool for the rest of the session |
-| `A` | Allow everything for the rest of the session |
-| `n` / `Esc` | Deny. The agent is told and adapts. |
+| `y` or `Enter` | Allow this call once. |
+| `n` or `Esc` | Deny this call. Tell the agent what to do instead if needed. |
+| `a` | Allow this tool for the rest of the session, **not just these arguments**. |
+| `A` | Allow all policy-permitted tools for the rest of the session. |
 
-Common safe commands (for example `go test`) run without asking. Dangerous ones (for example `sudo` or `rm -rf /`) are always refused. See [Permissions and Safety](./security) to adjust this for your project.
+Prefer `y` for a new workflow. For example, `a` on a shell prompt can approve later commands unrelated to the test you just read. No approval overrides a hard [policy denial](./security).
 
-## While a task is running
-
-You don't have to wait for a task to finish:
-
-| Action | Key |
-|---|---|
-| Add information to the running task (it picks it up after its current step) | Type and press `Enter` |
-| Queue a follow-up message for after the task finishes | `Alt+Enter` |
-| Stop the task | `Ctrl+C` |
-
-## Seeing what it did
-
-Tool calls appear as short lines under each reply. Each line shows the command, file, or search pattern and whether it succeeded. Below it you see a short preview of the real output, such as the last lines of a test run or the matching lines of a search. A command that fails shows `✗` and its exit code.
-
-| To see… | Use |
-|---|---|
-| The full output of every tool call | `Ctrl+O` (press again to collapse) |
-| A scrollable view of everything from the last turn | `/inspect` (`/inspect changes` shows only edits) |
-| The current changes in your working tree | `/diff` |
-
-Every edit is shown as a diff. To undo the last file edit, run `/rewind`.
-
-## Running your own commands
-
-Prefix a line with `!` to run a shell command yourself without asking the agent:
-
-```text
-!git status
-!make test
-```
-
-The output appears in the conversation. The same safety policy applies.
-
-## Sessions
-
-Every conversation is saved automatically.
-
-| Command | What it does |
-|---|---|
-| `/resume` | Continue your previous conversation (`/resume <id>` for a specific one) |
-| `chronos-code --resume <id>` | Start the app in a specific session |
-| `/session list` | Show recent sessions |
-| `/clear` | Start a fresh session |
-| `/compact` | Summarize the conversation so far to make later turns faster and cheaper |
-
-Long tasks keep going on their own as long as they make progress. If a task stalls, it pauses and asks you how to continue. `/task resume` or `/task retry` picks it up again.
-
-## Memory
-
-Save facts you want Chronos Code to remember in future sessions by starting a one-line message with `remember:`:
-
-```text
-remember project: we use sqlc for all database access, never raw SQL strings
-remember: I prefer table-driven tests
-```
-
-Use `remember project:` for facts about the codebase, `remember user:` for your personal preferences, and plain `remember:` for general feedback. `recall-past: <topic>` searches what was saved. `/memory` shows the memory state. Memory is stored as readable YAML files in `.chronos-code/memory/`.
-
-## Models, thinking and cost
-
-| Command | What it does |
-|---|---|
-| `/model` | Show or switch the model (press `Tab` to autocomplete, or `Ctrl+M` to open a picker) |
-| `/think low\|medium\|high\|off` | Let the model think longer on hard problems |
-| `/usage` | Tokens and cost for this session |
-| `/budget` | Remaining budget |
-| `/context` | What is being sent to the model, and how much space each part takes |
-| `/status` | Current agent, model, mode and settings at a glance |
-
-To cap spending for a session, start with `chronos-code --budget 5` (US dollars).
-
-## Copying
-
-| What | How |
-|---|---|
-| Last reply | `/copy`, `Ctrl+Y`, or `Ctrl+Shift+C` |
-| Last code block | `/copy code` or `Ctrl+Shift+X` |
-| Everything on screen | `/copy visible` (`/copy all` for the whole conversation) |
-| Select text with the mouse | Hold `Shift` while dragging |
-
-## Command reference
-
-| Command | Description |
-|---|---|
-| `/help` | Show commands and shortcuts |
-| `/plan [on\|off]` | Plan mode: plan first, approve, then implement |
-| `/agent [name]` · `/agents` | Show or switch the active agent · list agents |
-| `/model [provider] [model]` | Show or switch the model |
-| `/think off\|low\|medium\|high\|xhigh\|max` | Set the thinking level |
-| `/login` · `/logout` · `/whoami` | Manage provider credentials |
-| `/resume` · `/session` · `/clear` · `/compact` | Session management |
-| `/rewind` | Undo the last file edit |
-| `/diff` · `/inspect` | Review changes and tool details |
-| `/context` · `/usage` · `/budget` · `/status` · `/workspace` | Inspect cost, context and state |
-| `/add-dir [path] [read]` | Allow a directory outside the workspace for this session (read/write by default); with no path, list approved directories |
-| `/memory` · `/skills` · `/mcp` | Memory, skills and external tool servers |
-| `/learn` | Review suggestions Chronos Code has learned from your sessions |
-| `/<skill-name> <task>` | Run a task with a specific [skill](./agents-and-skills#skills) |
-| `/copy` · `/mouse` · `/stream` | Copy, toggle mouse scrolling, toggle streaming |
-| `/quit` | Exit |
+A **Question** dialog asks for information, not permission. Move with `↑` / `↓` or `Tab`, choose **Other** to type an answer, and press `Enter` to continue. For multiple selections, toggle choices with `Space`. `Esc` cancels the questions.
 
 ### Working with directories outside the workspace
 
-By default, tools can only read and write inside the workspace (see `readable_paths` and `writable_paths` in `security.yaml`). In the TUI, if a file tool or a shell `working_dir` targets a path outside those roots, Chronos Code shows an **Access outside the workspace** prompt. The prompt names the directory it will grant: the enclosing git repository, or the nearest existing directory. Press `y` to allow it for the rest of the session or `n` to deny it.
+**Access outside the workspace** asks for a directory grant, not a single file. Check **Directory** as well as **Requested**: the grant can cover the enclosing Git repository or nearest existing directory. Press `y` or `Enter` to grant access until the app exits, or `n` or `Esc` to deny it.
 
-- A read grant covers reading, listing and searching. Writes and shell commands ask again for read/write access.
-- `denied_paths` still apply. The filesystem root and your home directory are never granted.
-- Grants last only until Chronos Code exits and are never written to config. `--yolo` does not skip this prompt.
-- Headless runs have no prompt, so these paths stay denied.
+- `/add-dir ../shared read` grants read access. Writes and shell working directories require read/write access. Omitting `read` grants **read/write**.
+- `/add-dir` lists grants. They're not saved to configuration. Denied paths still apply, and neither the filesystem root nor your home directory can be granted.
+- `--yolo` doesn't skip this prompt. Headless runs can't request a grant.
+
+## While a task is running
+
+| What you need | What to do in the message box |
+|---|---|
+| Correct the current approach | Type a plain message such as `Use the existing fixture instead` and press `Enter`. The agent picks it up after a tool round. Check the status line: if the turn can't take input, the message queues instead. |
+| Give it another task afterward | Type the follow-up and press `Alt+Enter`. |
+| Check progress without interrupting | Open `/inspect`, `/inspect operational` or `/diff`. These work mid-turn. |
+| Stop the current agent turn | Press `Ctrl+C` or `Esc` while following live output. **Queued messages still run** and existing edits remain. When idle, `Ctrl+C` exits. |
+
+Most other commands, `!` commands and agent switches queue while busy. Wait until the turn finishes to use `/clear`, `/resume` or `/compact`.
+
+## Seeing what it did
+
+The transcript shows short tool previews. Press `Ctrl+O` to expand or collapse captured details for the running or latest turn. To verify a result, look for the actual command, output and exit status, not just the final answer.
+
+| Question | Open |
+|---|---|
+| What did the agent try? | `/inspect` for the current or latest turn's text, tool arguments, results and errors. |
+| Which edits did it attempt this turn? | `/inspect changes` for captured edit calls and results, including attempts that failed. |
+| What's on disk now? | `/diff` for the Git diff against `HEAD`, including staged, unstaged and untracked changes, even ones you made before the task. |
+| What context was available? | `/inspect context` for the latest context report, including source sizes, omissions and truncation. |
+| Is the task still running? | `/inspect operational` for task state, verification, remaining limits, specialists and changed paths. |
+
+**In the inspector**, scroll with `↑` / `↓` or `Page Up` / `Page Down`. In turn details, use `→` / `←` to step through individual entries. `Ctrl+Y` copies the current view. `Esc` closes it. These are snapshots: reopen to refresh. Large results can be truncated.
+
+`/rewind` (or `/undo`) restores the last checkpointed file write in this session. It refuses if the file's contents or permissions have since changed. It doesn't roll back a whole turn or undo shell commands.
+
+## Running your own commands
+
+Prefix a command with `!` to run it through the workspace shell tool without a model turn. Output appears in the transcript. Policy, plan mode and approvals still apply.
+
+```text
+!git status --short
+```
+
+## Sessions
+
+A session holds a conversation. By default, starting the app opens a fresh one. To pick up a thread, use `/session list`, type to filter, press `Tab` to inspect details, then `Esc` to return and `Enter` to resume.
+
+| Command | Use it to… |
+|---|---|
+| `/session` | Find the current session ID and resume command. |
+| `/resume` or `/resume <id>` | Reopen the latest prior conversation for the active agent or choose one by ID. From the terminal, use `chronos-code --resume <id>`. |
+| `/compact` | Continue the same task with a summary of older history. This takes a model call. |
+| `/clear` | Start a new session and clear the screen, without reverting files or deleting the old session. |
+
+**Stopped task?** Check `/status` first. For eligible tasks, `/task resume` continues after a cancellation, failed verification or stalled work; `/task retry` retries unfinished work after a timeout or retryable provider error. Neither is the same as reopening a conversation.
+
+## Memory
+
+To keep a fact beyond this session, send a single line:
+
+```text
+remember project: Shipping thresholds are stored in cents, not dollars.
+```
+
+Use `remember user:` for a preference or `remember:` for feedback. `/memory` lists notes and IDs. Use `recall-past: shipping thresholds` to ask about a topic or `forget: <id>` to remove a note.
+
+By default, Chronos Code saves explicit notes as YAML in `.chronos-code/memory/`. Layered memory and summaries from previous sessions are opt-in. See [Memory and sessions](./memory-and-sessions) for what persists and what's opt-in.
+
+## Models, thinking and cost
+
+| Command | What to look for |
+|---|---|
+| `/model` | Active provider and model, plus available choices. Use `/model <provider> <model>` to switch. |
+| `/think` | Current thinking level. Where supported, set `auto`, `off`, `low`, `medium`, `high`, `xhigh` or `max`. |
+| `/context` | Model window, latest usage, context sources and discovered project instructions. This is a report, not the raw prompt. |
+| `/usage` | Last-turn and session input, cached and uncached tokens, reuse, output, cost and calls. The prefix counters show local changes, not confirmed cache evictions. |
+| `/budget` | Session token budget status. For a USD cap, launch with `chronos-code --budget 5`. |
+
+## Copying
+
+| What to copy | How |
+|---|---|
+| Current response, including live text | `/copy`, `Ctrl+Y` or `Ctrl+Shift+C` |
+| Last completed reply | `/copy last` |
+| Last fenced code block | `/copy code` or `Ctrl+Shift+X`; `/copy code 1` selects the first block |
+| Visible transcript or entire transcript | `/copy visible` or `/copy all` |
+| A selection | Hold `Shift` while dragging, then use your terminal's copy shortcut. Mouse wheel capture is on by default; `/mouse` toggles it. |
+
+## Command reference
+
+Use `/help` for the full list. These commands complement the [inspection](#seeing-what-it-did), [session](#sessions) and [model](#models-thinking-and-cost) controls above.
+
+| Command | Purpose |
+|---|---|
+| `/workspace` · `/status` · `/sandbox` | Check project detection, task and safety state, or OS sandbox support. |
+| `/login` · `/logout <provider>` · `/whoami` | Manage credentials. |
+| `/agents` · `/agent [name]` | List, check or switch agents. |
+| `/plan [on\|off]` · `/ppd <task>` | Control plan mode or request a rolling plan with step-by-step checks. |
+| `/skills` · `/<skill-name> <task>` | List or use [skills](./agents-and-skills#skills). |
+| `/mcp` · `/mcp connect <name>` | Inspect or connect [external tool servers](./mcp). |
+| `/learn` | Review pending suggestions if learning is enabled. |
+| `/stream` | Toggle reply streaming. |
+| `/quit` | Exit the app. |
 
 ## Keyboard shortcuts
 
-| Key | Action |
+| Key | In the message box |
 |---|---|
-| `Enter` | Send (while busy: add to the running task) |
-| `Shift+Enter` · `Alt+Enter` · `Ctrl+J` | New line (`Shift+Enter` needs a terminal with the kitty keyboard protocol, e.g. Ghostty, kitty, WezTerm; while busy, `Alt+Enter` queues a follow-up) |
-| `Ctrl+C` | Stop the task, or exit when idle |
-| `↑` / `↓` | Message history |
-| `Ctrl+R` | Search history |
-| `Tab` | Accept a completion |
-| `Ctrl+/` | Command palette |
-| `Ctrl+A` | Agent picker |
-| `Ctrl+L` | Log in |
-| `Ctrl+O` | Expand or collapse tool output |
-| `Page Up` / `Page Down` | Scroll |
-| `Ctrl+End` | Jump back to live output |
+| `Enter` | Send, or steer a running task. |
+| `Ctrl+J` | Insert a newline. `Shift+Enter` also works if your terminal distinguishes it from `Enter`. |
+| `Alt+Enter` | Insert a newline while idle; queue a follow-up while busy. |
+| `↑` / `↓` · `Tab` | Select and accept a completion. With single-line input and no suggestions, arrows recall history. |
+| `Ctrl+R` · `Ctrl+V` | Search message history or paste from the clipboard. |
+| `Ctrl+P` | Search commands by name or description. Try **cache**. Press `Enter` to run or `Tab` to stage a command in an empty composer. |
+| `Esc` | Close a dialog, return to live output if scrolled back, or interrupt the running turn. Your draft stays in place. |
+| `Ctrl+/` · `Ctrl+A` · `Ctrl+M` · `Ctrl+L` | Open the command palette, agent picker, model picker or login wizard. |
+| `Ctrl+O` | Toggle tool details. |
+| `Page Up` / `Page Down` · `Ctrl+↑` / `Ctrl+↓` | Scroll a page or half a page. |
+| `Ctrl+Home` / `Ctrl+End` | Jump to the top or return to live output. |
+| `Ctrl+C` | Interrupt an agent turn or quit when idle. |
+
+For the reasoning behind these controls, see [The agent loop](./agent-loop). For everyday review habits, see [Best Practices](./best-practices).

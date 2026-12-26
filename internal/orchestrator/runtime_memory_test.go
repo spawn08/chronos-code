@@ -26,7 +26,9 @@ import (
 	storagesqlite "github.com/spawn08/chronos/storage/adapters/sqlite"
 
 	"github.com/spawn08/chronos-code/internal/config"
+	"github.com/spawn08/chronos-code/internal/execution"
 	"github.com/spawn08/chronos-code/internal/memory"
+	"github.com/spawn08/chronos-code/internal/security"
 	"github.com/spawn08/chronos-code/internal/verification"
 )
 
@@ -270,6 +272,19 @@ func TestRuntimeStorageCLIAndNewResolveSameDefault(t *testing.T) {
 	if !strings.HasPrefix(dsn, filepath.Join(home, "projects")) {
 		t.Fatalf("default remains project-local: %s", dsn)
 	}
+	checkMode := func(path, want string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var mode string
+		if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != want {
+			t.Fatalf("journal mode %q, want %q: %v", mode, want, err)
+		}
+	}
+	checkMode(dsn, "wal")
 	if _, err := store.GetSession(ctx, "legacy-session"); err != nil {
 		t.Fatalf("CLI lost legacy session: %v", err)
 	}
@@ -296,6 +311,7 @@ func TestRuntimeStorageCLIAndNewResolveSameDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer explicit.Close()
+	checkMode(explicitDSN, "delete")
 	if explicitDSN != legacyPath {
 		t.Fatalf("explicit path redirected: %s", explicitDSN)
 	}
@@ -774,5 +790,37 @@ func TestRuntimeStreamErrorsCancellationAndShutdown(t *testing.T) {
 				t.Fatalf("incorrect failure episode: %+v", records[0])
 			}
 		})
+	}
+}
+
+func TestRuntimeMemoryNoUnrelatedFallbackOrCommandEpisodes(t *testing.T) {
+	root, _ := runtimeTestEnvironment(t)
+	cfg := runtimeTestConfig(root)
+	cfg.Memory.Enabled = true
+	orch := newLayerTestOrchestrator(t, cfg)
+	ctx := storage.WithSession(context.Background(), "session")
+	if _, err := orch.MemoryStore().Add(memory.CategoryProject, "cobalt compiler settings"); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"continue", "edit the dashboard", "compiler"} {
+		pins := orch.agents["coder"].ContextPinsFn(context.WithValue(ctx, messageKey{}, q))
+		if strings.Contains(strings.Join(messageContents(pins), "\n"), "cobalt") != (q == "compiler") {
+			t.Fatalf("unexpected YAML pin for %q", q)
+		}
+	}
+	for _, q := range []string{"remember: private note", "forget: mem_abc", "recall-past: private note"} {
+		orch.recordEpisode(ctx, q, "private", nil)
+	}
+	lease := execution.Lease{Delivery: execution.Delivery{ID: "readonly"}}
+	readonly := execution.WithOperationLease(security.WithEffectGrant(ctx, security.EffectRead), &execution.DeliveryStore{}, lease)
+	streamCtx, cancel := context.WithCancel(readonly)
+	input := make(chan *model.ChatResponse, 1)
+	input <- &model.ChatResponse{Content: "private"}
+	close(input)
+	for range orch.runtimeMemory.observeStream(streamCtx, input, "inspect configuration", cancel) {
+	}
+	got, err := orch.runtimeMemory.store.Recall(ctx, orch.runtimeMemory.options, memory.LayerQuery{Scope: memory.ScopeProject})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("unexpected episode: %+v %v", got, err)
 	}
 }

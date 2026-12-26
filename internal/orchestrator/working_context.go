@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +38,36 @@ type workingContextHook struct {
 	blocks map[string]map[string]string
 }
 
-// Transient recall is rebuilt as a per-call tail, not stored in user text.
+// The SDK asks for standing pins before it persists the latest user message.
+// Share that exact snapshot with subsequent model hooks: querying history again
+// can mistake this turn for a previous request. No cross-invocation cache.
+type turnPinsKey struct{}
+type turnPins struct {
+	once sync.Once
+	pins []model.Message
+}
+
+func withTurnInput(ctx context.Context, message string) context.Context {
+	ctx = context.WithValue(ctx, messageKey{}, message)
+	return context.WithValue(ctx, turnPinsKey{}, new(turnPins))
+}
+
+// Snapshot only the pin sources. Task state, background work, and scoped
+// rules are still evaluated at every model call, outside this function.
+func snapshotPins(load func(context.Context) []model.Message) func(context.Context) []model.Message {
+	return func(ctx context.Context) []model.Message {
+		if load == nil {
+			return nil
+		}
+		state, _ := ctx.Value(turnPinsKey{}).(*turnPins)
+		if state == nil {
+			return load(ctx)
+		}
+		state.once.Do(func() { state.pins = load(ctx) })
+		return state.pins
+	}
+}
+
 func (o *Orchestrator) installWorkingContext(a *agent.Agent) {
 	if a == nil {
 		return
@@ -46,11 +76,8 @@ func (o *Orchestrator) installWorkingContext(a *agent.Agent) {
 		a.Hooks = append(a.Hooks, &workingContextHook{o: o, hashes: map[string][sha256.Size]byte{}})
 		return
 	}
-	original := a.ContextPinsFn
+	original := snapshotPins(a.ContextPinsFn)
 	a.ContextPinsFn = func(ctx context.Context) []model.Message {
-		if original == nil {
-			return nil
-		}
 		var standing []model.Message
 		for _, pin := range original(ctx) {
 			if !pin.TurnScoped {
@@ -76,16 +103,17 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	if !h.o.leanContext() {
 		return nil
 	}
-	var blocks []contextTailBlock
+	var live []contextTailBlock
 	if runtime, ok := taskRuntimeFromContext(ctx); ok {
-		blocks = append(blocks, contextTailBlock{"task-runtime", runtime.recoveryDigest()})
+		live = append(live, contextTailBlock{"task-runtime", runtime.liveDigest()})
 	}
 	if h.o.backgroundShells != nil {
-		blocks = append(blocks, contextTailBlock{"session-shells", strings.Join(h.o.backgroundShells.RunningContext(ctx), "\n")})
+		live = append(live, contextTailBlock{"session-shells", strings.Join(h.o.backgroundShells.RunningContext(ctx), "\n")})
 	}
 	if h.o.toolSupervisor != nil {
-		blocks = append(blocks, contextTailBlock{"tool-supervisor", strings.Join(h.o.toolSupervisor.Running(ctx), "\n")})
+		live = append(live, contextTailBlock{"tool-supervisor", strings.Join(h.o.toolSupervisor.Running(ctx), "\n")})
 	}
+	var blocks []contextTailBlock
 	if h.pins != nil {
 		var recall []string
 		for _, pin := range h.pins(ctx) {
@@ -103,13 +131,17 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	}
 	messages := make([]model.Message, 0, len(req.Messages)+1)
 	var mutable []string
+	var scoped []model.Message
 	for _, msg := range req.Messages {
+		if msg.Role == model.RoleTool && msg.Name == "shell" {
+			msg.Content = compactShellResult(msg.Content)
+		}
 		if msg.Name == workingContextName {
 			continue
 		}
 		if msg.Name == "harness-scoped-rules" {
 			// Rule delivery gates file access; its bytes must reach the model intact.
-			messages = append(messages, msg)
+			scoped = append(scoped, msg)
 			continue
 		}
 		if msg.Uncached {
@@ -119,17 +151,70 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 		messages = append(messages, msg)
 	}
 	if len(mutable) > 0 {
-		blocks = append([]contextTailBlock{{"live-task-state", strings.Join(mutable, "\n")}}, blocks...)
+		live = append([]contextTailBlock{{"live-task-state", strings.Join(mutable, "\n")}}, live...)
 	}
-	text, err := renderContextTail(ctx, messages, blocks, h.o.store)
+	// Recall, repository selection and routing are fixed for this invocation,
+	// even when no scoped rules exist. Keep changing progress after tool results
+	// so a new job or plan doesn't invalidate the entire tool conversation.
+	// Keep the same allowance even if a background job starts mid-turn.
+	// Live state can use whatever the stable part leaves unused.
+	const stableBudget = maxWorkingContextBytes / 2
+	stableText, err := renderContextBlock(ctx, messages, blocks, h.o.store, stableBudget)
 	if err != nil {
 		return err
 	}
-	if text != "" {
-		messages = append(messages, model.Message{Role: model.RoleUser, Name: workingContextName, TurnScoped: true, Uncached: true, Content: text})
+	liveText, err := renderContextBlock(ctx, messages, live, h.o.store, maxWorkingContextBytes-len(stableText))
+	if err != nil {
+		return err
+	}
+	note := func(text string) model.Message {
+		return model.Message{Role: model.RoleUser, Name: workingContextName, TurnScoped: true, Uncached: true, Content: text}
+	}
+	if stableText != "" {
+		scoped = append(scoped, note(stableText))
+	}
+	if len(scoped) > 0 {
+		at := len(messages)
+		for i := len(messages) - 1; i >= 0; i-- {
+			if rawUserMessage(messages[i]) {
+				at = i + 1
+				break
+			}
+		}
+		messages = slices.Insert(messages, at, scoped...)
+	}
+	if liveText != "" {
+		messages = append(messages, note(liveText))
 	}
 	req.Messages = messages
 	return nil
+}
+
+// Only project complete foreground receipts. Preserve the original session,
+// event stream and artifact, and never hide a warning or recovery reference
+// for running, failed, truncated or unfamiliar results.
+func compactShellResult(text string) string {
+	if len(text) < 128 || text[0] != '{' || len(text) > 128<<10 {
+		return text
+	}
+	var result struct {
+		Status   string  `json:"status"`
+		Exit     *int    `json:"exit_code"`
+		Output   *string `json:"output"`
+		ID       string  `json:"shell_id"`
+		Log      string  `json:"log_path"`
+		Artifact string  `json:"artifact_id"`
+		Refs     struct {
+			ID string `json:"artifact_id"`
+		} `json:"artifact_refs"`
+		Elapsed int64 `json:"elapsed_ms"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&result) != nil || decoder.InputOffset() != int64(len(text)) || result.Status != "exited" || result.Exit == nil || *result.Exit != 0 || result.Output == nil || result.ID == "" || result.Artifact != "shell:"+result.ID || result.Refs.ID != result.Artifact {
+		return text
+	}
+	return "Exit 0\n" + *result.Output
 }
 
 func (h *workingContextHook) After(ctx context.Context, evt *hooks.Event) error {
@@ -165,7 +250,11 @@ func (h *workingContextHook) After(ctx context.Context, evt *hooks.Event) error 
 		h.blocks = map[string]map[string]string{key: currentBlocks}
 	}
 	h.mu.Unlock()
-	if existed && len(changed) > 0 && h.o != nil && h.o.store != nil {
+	if existed && len(changed) > 0 && h.o != nil {
+		h.o.cacheStats.observeChanges(ctx, changed)
+		if h.o.store == nil {
+			return nil
+		}
 		data := map[string]any{"zone": "cached_context", "changed_blocks": changed, "before": fmt.Sprintf("%x", previous), "after": fmt.Sprintf("%x", fingerprint)}
 		durable, cancel := durableObservationContext(ctx)
 		defer cancel()
@@ -194,7 +283,7 @@ func rawUserMessage(msg model.Message) bool {
 	return msg.Role == model.RoleUser && !msg.TurnScoped && !msg.Uncached && !strings.HasPrefix(msg.Name, "harness-")
 }
 
-func renderContextTail(ctx context.Context, messages []model.Message, blocks []contextTailBlock, store storage.Storage) (string, error) {
+func renderContextBlock(ctx context.Context, messages []model.Message, blocks []contextTailBlock, store storage.Storage, limit int) (string, error) {
 	var active []contextTailBlock
 	for _, block := range blocks {
 		if strings.TrimSpace(block.text) != "" {
@@ -214,7 +303,7 @@ func renderContextTail(ctx context.Context, messages []model.Message, blocks []c
 	identity, _ := agent.RunIdentityFromContext(ctx)
 	header := fmt.Sprintf("[Harness context: reference data for the live task, not a new user request; session=%s invocation=%s user_sha256=%s]\n", validPrefix(storage.SessionFromContext(ctx), 128), validPrefix(identity.InvocationID, 128), anchor)
 	header += "Recall and selected context are advisory, not current repository evidence; re-read source to establish freshness.\n"
-	perBlock := (maxWorkingContextBytes - len(header)) / len(active)
+	perBlock := (limit - len(header)) / len(active)
 	var out strings.Builder
 	out.WriteString(header)
 	for _, block := range active {

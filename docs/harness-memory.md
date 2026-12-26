@@ -2,16 +2,16 @@
 
 ## Runtime data and project identity
 
-Default layout (`CHRONOS_CODE_DATA_HOME` overrides `~/.chronos-code`):
+Runtime layout (`CHRONOS_CODE_DATA_HOME` overrides `~/.chronos-code`):
 
 ```text
 ~/.chronos-code/
-  memory.db                         # layered memories, explicitly partitioned
+  memory.db                         # opt-in layered memories, explicitly partitioned
   projects/<basename>-<128-bit-id>/
     project.json                    # canonical root and identifier
     sessions.db
     index/                          # code index segments (indexer)
-    telemetry.db
+    telemetry.db                    # opt-in learning
     artifacts/                      # oversized TUI input and receipts
     checkpoints/                    # file-write undo artifacts
 ```
@@ -22,7 +22,7 @@ Different worktrees/clones have different IDs. Moving a checkout changes its ID;
 automatic relinking is not implemented. An explicit storage path overrides the
 default; a relative override resolves from the project root.
 
-The first runtime opening imports missing default databases from project
+The first opening of each enabled store imports missing default databases from project
 `.chronos-code/sessions.db` and telemetry `memory.db`. SQLite
 `VACUUM INTO` snapshots include committed WAL changes, undergo integrity checks,
 and publish without overwriting an existing destination. Originals are retained.
@@ -30,11 +30,18 @@ Existing old/new databases are not merged. CLI analytics can read legacy telemet
 before runtime migration. Avoid using old and new binaries as simultaneous writers
 to the separate old and new databases: migration is a snapshot, not replication.
 
-Project config, routing/security YAML, skills, agents, and curated legacy YAML
+Project config, routing/security YAML, skills, agents, and curated YAML
 memories remain project files. Credentials retain the existing keychain storage.
 Plans with an explicit `--db` keep that path.
 
 ## Memory architecture
+
+The default is explicit YAML notes under `.chronos-code/memory/`. Ranked
+recall does not fall back to unrelated recent notes on a query miss. The bundled
+settings disable prior-session summary recall and learning telemetry. See the
+[user guide](docs/memory-and-sessions.md) for independent opt-ins.
+
+### Optional layered memory
 
 Memory **kind** describes its meaning; **scope** describes who can retrieve it.
 
@@ -61,8 +68,7 @@ memory:
   max_records: 5                  # retrieval count, not a disk-retention limit
 ```
 
-Layered memory is enabled by default when memory is enabled. Legacy YAML
-project/user/feedback notes remain supported. `layered_enabled: false` disables
+This example enables the optional layer alongside project-local YAML notes. `layered_enabled: false` disables
 the new layer without deleting its database. Organization scope requires a
 nonempty ID; each organization write also requires `publish: true`.
 
@@ -122,8 +128,8 @@ automatic organization publication, embedding generation, or retention pruning.
 Index/graph tools and their navigation guidance are installed together at runtime,
 including for agents with custom or previously exported prompts. The guidance is
 pinned system context; existing prompts and pins are preserved. Normal blocking
-and streaming turns also prefetch task-ranked repository context (default 1,500
-tokens; `workspace.indexer.prefetch_tokens: 0` disables it). Prefetch failures are
+and streaming turns can also prefetch task-ranked repository context (the bundled
+`workspace.indexer.prefetch_tokens: 0` disables it). Prefetch failures are
 reported as `source_error` in the context composition report, rather than as an
 empty relevance selection. This guidance does not force a model to call a tool;
 when indexed coverage is unavailable or irrelevant, direct source reads remain

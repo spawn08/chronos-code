@@ -122,22 +122,12 @@ func Load(root, cwd string) (*Bundle, error) {
 	return &Bundle{Root: root, Docs: docs}, nil
 }
 
-// Paths returns the absolute file paths every Doc in b came from, for a
-// caller to pass to Watch.
-func (b *Bundle) Paths() []string {
-	paths := make([]string, len(b.Docs))
-	for i, d := range b.Docs {
-		paths[i] = d.Path
-	}
-	return paths
-}
-
 // Empty reports whether no instructions files were found at all.
 func (b *Bundle) Empty() bool { return len(b.Docs) == 0 }
 
-// raw concatenates every doc as a <project_instructions source="..."> block
+// Verbatim concatenates every doc as a <project_instructions source="..."> block
 // per ROADMAP.md §5.4, unbudgeted.
-func (b *Bundle) raw() string {
+func (b *Bundle) Verbatim() string {
 	if len(b.Docs) == 0 {
 		return ""
 	}
@@ -184,7 +174,7 @@ func Render(ctx context.Context, b *Bundle, modelID, cachePath string, budget in
 	if budget <= 0 {
 		budget = TokenBudget
 	}
-	raw := b.raw()
+	raw := b.Verbatim()
 	if raw == "" {
 		return Rendered{Action: ActionVerbatim, Budget: budget}, nil
 	}

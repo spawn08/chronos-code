@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/spawn08/chronos-code/internal/skills"
 	"github.com/spawn08/chronos/engine/guardrails"
 	"github.com/spawn08/chronos/engine/hooks"
 	"github.com/spawn08/chronos/engine/model"
@@ -559,5 +560,24 @@ func TestDelegationAttenuatesEffectGrant(t *testing.T) {
 	}
 	if _, ok := grant[tool.EffectNetwork]; ok {
 		t.Fatal("child gained network authority absent from parent")
+	}
+}
+
+func TestSubagentOwnsItsRecallAndSkillSelection(t *testing.T) {
+	ctx := withTurnInput(resourceContext(t), "parent task")
+	ctx = context.WithValue(ctx, explicitSkillKey{}, &skills.Skill{Name: "parent-only"})
+	ctx = context.WithValue(ctx, repositoryContextKey{}, "parent context")
+	ctx = context.WithValue(ctx, routingContextKey{}, "parent route")
+	runner := configuredAgentRunner{fallback: resourceRunnerFunc(func(child context.Context, _ harness.SubAgentSpec, task string) (string, error) {
+		if child.Value(turnPinsKey{}) == ctx.Value(turnPinsKey{}) || child.Value(messageKey{}) != task {
+			t.Error("child shared parent recall")
+		}
+		if skill, _ := child.Value(explicitSkillKey{}).(*skills.Skill); skill != nil || child.Value(repositoryContextKey{}) != "" || child.Value(routingContextKey{}) != "" {
+			t.Error("parent instructions leaked into child")
+		}
+		return "done", nil
+	})}
+	if _, err := runner.Run(ctx, harness.SubAgentSpec{Name: "inspector"}, "independent task"); err != nil {
+		t.Fatal(err)
 	}
 }

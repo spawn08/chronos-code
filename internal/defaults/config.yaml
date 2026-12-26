@@ -12,12 +12,14 @@ tools:
   compression_threshold_tokens: 8000
   # Specialized schemas are discovered lazily; permissions and middleware still apply.
   deferred_schemas: true
-  core_tools: [file_read, file_write, file_edit, file_list, file_glob, file_grep, shell, await_shell, kill_shell, update_plan, skill, codebase_search, codebase_context, read_artifact, list_artifacts, read_history, discover_tools, call_tool, await_tool, cancel_tool, message_tool]
+  core_tools: [file_read, file_edit, file_write, shell, skill, codebase_search, discover_tools, call_tool]
+  # With explicit unattended shell approval, use shell + discovery first.
+  shell_first: true
   journal: true
   lean_context: true
   fresh_edits: true
   post_edit_diagnostics: true
-  model_profiles: true
+  model_profiles: false
   # Yield slow specialized calls without imposing an overall execution deadline.
   yield_ms: 30000
   unary_output_tokens: 4096
@@ -26,13 +28,22 @@ tools:
 memory:
   enabled: true
   backend: "yaml"
+  # Explicit notes only. Opt in to recording outcomes and cross-project layers.
+  layered_enabled: false
   auto_extract: true
 
 router:
   enabled: true
+  # Used only by /think auto or --thinking auto.
+  adaptive_effort:
+    low: low
+    medium: medium
+    high: high
+  # Optional extra model call for messages without a local intent match.
+  llm_fallback: false
 
 learning:
-  enabled: true
+  enabled: false
   auto_distill: false
   min_sessions_before_distill: 3
   review_before_apply: true
@@ -40,6 +51,7 @@ learning:
 
 session:
   auto_resume: false
+  recall_prior_summaries: false
   max_history_turns: 0
 
 # Each zero limit independently disables that constraint. Periodic cleanup is
@@ -120,6 +132,10 @@ ledger:
 claims:
   enabled: false
 
+# Opt in with "brave" and BRAVE_SEARCH_API_KEY in the environment.
+web_search:
+  provider: ""
+
 # models.dev catalog: supplies model prices, context windows, and /model
 # picker entries. Cached at ~/.chronos-code/cache/models.json and refreshed in
 # the background (never blocking startup) when older than 24h;
@@ -135,11 +151,9 @@ defaults:
   model:
     provider: "anthropic"
     model: "claude-sonnet-5-5"
-    # Anthropic only: keep tools and the base system prompt cached across idle
-    # gaps and long tool runs (one-hour writes cost 2x input vs 1.25x, paid
-    # only on that static prefix). Pinned context and the conversation keep
-    # the 5-minute default. Other providers ignore it.
-    prompt_cache_ttl: "1h"
+    # Use the provider's short cache lifetime for interactive work. For
+    # frequent idle gaps over five minutes, opt into longer static-prefix
+    # writes with prompt_cache_ttl: "1h" (higher write price).
   storage:
     backend: "sqlite"
     dsn: ".chronos-code/sessions.db"

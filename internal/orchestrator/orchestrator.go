@@ -74,12 +74,14 @@ type Orchestrator struct {
 	sessionMgr *session.Manager
 	sessions   map[string]string // agentID -> current sessionID
 	sessionMu  sync.RWMutex
+	cacheStats cacheStatsTracker
 	// taskPlans backs the update_plan tool and the end-of-turn completion gate.
 	taskPlans *taskPlanStore
 
 	router             *router.Router
 	routingConfig      *router.Config
 	routingMu          sync.Mutex
+	adaptiveThinking   bool // guarded by routingMu
 	modelOverrides     map[string]bool
 	roleModels         *roleModelRegistry
 	buildProvider      func(agent.ModelConfig) (model.Provider, error)
@@ -91,7 +93,6 @@ type Orchestrator struct {
 	memory             *memory.Store
 	workspace          *workspace.Info
 	actBuf             *activation.Buffer
-	attBudget          *attention.Budgeter
 	teams              map[string]*team.Team
 	projectDocsWatcher *projectdocs.Watcher
 	backgroundShells   *security.BackgroundShells
@@ -129,7 +130,6 @@ type Orchestrator struct {
 	mcpTimeout         time.Duration
 	mcpRuntimes        []*mcpdiscover.Runtime
 	mcpWatcher         *mcpdiscover.Watcher
-	mcpDiscovery       mcpdiscover.Snapshot
 	mcpMu              sync.Mutex
 	mcpClosed          bool
 	capabilities       RuntimeCapabilityManifest
@@ -316,7 +316,8 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	projectDir := paths.LegacyDir
 
 	sessionMgr := session.NewManager(store, dsn)
-	sessions := setupSessions(ctx, cfg, sessionMgr, agents, resumeSessionID)
+	active := selectPrimaryAgent(agents, order)
+	sessions := setupSessions(ctx, cfg, sessionMgr, agents, active, resumeSessionID)
 
 	graphStore, graphScope := setupGraph(ctx, cfg, paths.Dir, projectDir, userDir, agents)
 	orch.graphStore, orch.graphScope = graphStore, graphScope
@@ -362,7 +363,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	languageServerManager = setupLSP(root, wsInfo, agents)
 	orch.lspManager = languageServerManager
 
-	rt, routingConfig := setupRouter(ctx, cfg, projectDir, selectPrimaryAgent(agents, order))
+	rt, routingConfig := setupRouter(ctx, cfg, projectDir, active)
 	setupPricing(projectDir, userDir)
 
 	policy, err := setupSecurity(projectDir, userDir, root, store, agents, cfg.PolicyFiles...)
@@ -374,6 +375,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		orch.toolSupervisor = &toolSupervisor{runs: map[string]*supervisedTool{}, active: map[string]string{}, gate: make(chan struct{}, cfg.Tools.MaxBackgroundTools), yield: time.Duration(cfg.Tools.YieldMilliseconds) * time.Millisecond, store: store}
 	}
 	installWorkspaceShells(agents, root, time.Duration(policy.MaxExecSeconds)*time.Second, policy, orch.backgroundShells)
+	setupWebSearch(cfg.WebSearch, agents, nil)
 	if cfg.Server.DeliveryHTTP.RequestURL != "" || cfg.Server.DeliveryHTTP.ObservationURL != "" {
 		observedHTTP, err := newDeliveryHTTPTool(cfg.Server.DeliveryHTTP)
 		if err != nil {
@@ -464,8 +466,6 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	orch.projectDocsWatcher = pdWatcher
 	setupConversationPins(store, agents)
 
-	active := selectPrimaryAgent(agents, order)
-
 	*orch = Orchestrator{
 		agents:             agents,
 		order:              order,
@@ -486,7 +486,6 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		memory:             memStore,
 		workspace:          wsInfo,
 		actBuf:             actBuf,
-		attBudget:          attBudget,
 		teams:              teams,
 		projectDocsWatcher: pdWatcher,
 		projectDocsNotice:  pdNotice,
@@ -505,7 +504,6 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		mcpFactory:         mcpPool.NewClient,
 		mcpTimeout:         mcpdiscover.DefaultConnectTimeout,
 		mcpRuntimes:        mcpRuntimes,
-		mcpDiscovery:       discovered,
 		capabilities:       capabilityManifest,
 	}
 	if cfg.PrimaryModelSelected() {
@@ -529,6 +527,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		if cfg.Tools.LeanContext {
 			a.Hooks = append(a.Hooks, &scopedRulesHook{root: root, paths: map[string][]string{}})
 		}
+		a.Hooks = append(a.Hooks, thinkingPolicyHook{agentID: a.ID})
 		orch.installWorkingContext(a)
 		a.Hooks = append(a.Hooks, sessionUXHook{orchestrator: orch})
 		// Set the output allowance before the guard reserves room for it.
@@ -541,7 +540,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 			MaxOutputTokens: cfg.Tools.UnaryOutputTokens,
 			Store:           store,
 		}))
-		a.Hooks = append(a.Hooks, requestMetricsHook{store: store})
+		a.Hooks = append(a.Hooks, requestMetricsHook{store: store, stats: &orch.cacheStats})
 		// Admit both session and durable delivery budgets as one final hook.
 		// If the second reservation fails before the provider call, undo the first.
 		a.Hooks = append(a.Hooks, deliveryBudgetHook{session: budgetHook{tracker: tracker, orchestrator: orch, agentID: a.ID}})
@@ -677,7 +676,16 @@ func resolveModelConfig(ctx context.Context, cfg *config.Config, store *auth.Sto
 		}
 		for _, configured := range cfg.Agents {
 			if configured.ID == agentID && auth.CanonicalProvider(configured.Model.Provider) == provider {
-				mc = configured.Model
+				// Routed providers bypass the SDK's agent-default merge. Keep
+				// the same cache policy without copying credentials across models.
+				selected := configured.Model
+				if selected.PromptCacheTTL == "" {
+					selected.PromptCacheTTL = mc.PromptCacheTTL
+				}
+				if selected.PromptCacheTailTTL == "" {
+					selected.PromptCacheTailTTL = mc.PromptCacheTailTTL
+				}
+				mc = selected
 				break
 			}
 		}
@@ -947,15 +955,10 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	return reservation.tracker.ReconcileUsage(reservation.id, usage)
 }
 
-// setupSessions establishes a persistent session id per agent (PRD P2-001).
-// If resumeSessionID is non-empty, it is used verbatim for every agent.
-// Otherwise, when cfg.Session.AutoResume is set, the agent's most recent
-// session is reused (giving ChatWithSession a full event ledger to
-// reconstruct from); if neither applies, a fresh session id is generated.
-// Failures are logged as warnings and fall back to an in-memory
-// (never-persisted-to-the-index) id so the agent still works without
-// resumability.
-func setupSessions(ctx context.Context, cfg *config.Config, mgr *session.Manager, agents map[string]*agent.Agent, resumeSessionID string) map[string]string {
+// Bind IDs up front for tool and broker contexts, but only persist the primary
+// session at startup. ChatWithSession and ChatStreamWithSession create a missing
+// specialist session on first use. Explicit resume still binds the requested ID.
+func setupSessions(ctx context.Context, cfg *config.Config, mgr *session.Manager, agents map[string]*agent.Agent, primary, resumeSessionID string) map[string]string {
 	sessions := make(map[string]string, len(agents))
 	for id, a := range agents {
 		sid := resumeSessionID
@@ -967,8 +970,10 @@ func setupSessions(ctx context.Context, cfg *config.Config, mgr *session.Manager
 		if sid == "" {
 			sid = session.NewSessionID()
 		}
-		if err := mgr.Ensure(ctx, sid, a.ID); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: ensure session for %s: %v\n", a.ID, err)
+		if id == primary {
+			if err := mgr.Ensure(ctx, sid, a.ID); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: ensure session for %s: %v\n", a.ID, err)
+			}
 		}
 		sessions[id] = sid
 	}
@@ -1403,24 +1408,27 @@ func setupMemory(cfg *config.Config, agents map[string]*agent.Agent) *memory.Sto
 			if prev != nil {
 				messages = append(messages, prev(ctx)...)
 			}
-			tenantStore := store.ForContext(ctx)
 			if msg, ok := ctx.Value(messageKey{}).(string); ok && msg != "" {
-				scored, err := tenantStore.Recall(msg, 5)
+				// Never substitute unrelated recent notes on a query miss,
+				// including when the optional database layer is off.
+				scored, err := store.ForContext(memory.WithRankedRecall(ctx)).Recall(msg, 5)
 				if err != nil {
 					contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedSourceError)
 					return messages
 				}
-				if len(scored) > 0 {
-					content := formatScoredMemories(scored)
-					truncated := false
-					for _, item := range scored {
-						truncated = truncated || len(item.Record.Content) > 120
-					}
-					contextSourceSelected(ctx, ContextSourceMemory, len(scored), len(content), truncated)
-					return append(messages, model.Message{Role: model.RoleSystem, Content: content, TurnScoped: true})
+				if len(scored) == 0 {
+					contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedNotSelected)
+					return messages
 				}
+				content := formatScoredMemories(scored)
+				truncated := false
+				for _, item := range scored {
+					truncated = truncated || len(item.Record.Content) > 120
+				}
+				contextSourceSelected(ctx, ContextSourceMemory, len(scored), len(content), truncated)
+				return append(messages, model.Message{Role: model.RoleSystem, Content: content, TurnScoped: true})
 			}
-			block, err := tenantStore.ContextBlock(5)
+			block, err := store.ForContext(ctx).ContextBlock(5)
 			if err != nil {
 				contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedSourceError)
 				return messages
@@ -1695,21 +1703,7 @@ func setupSkills(cfg *config.Config, root string, agents map[string]*agent.Agent
 			if prev != nil {
 				msgs = append(msgs, prev(ctx)...)
 			}
-			if childPins, dynamic := dynamicChildSkillPins(ctx, catalog); dynamic {
-				return append(msgs, childPins...)
-			}
-			listing, listed := skills.RenderCatalog(skills.Available(catalog, effectiveCapabilityManifest(ctx, a)), skillToolName)
-			content := listing
-			if selected, _ := ctx.Value(explicitSkillKey{}).(*skills.Skill); selected != nil {
-				content = strings.TrimSpace(skills.Render([]*skills.Skill{selected}) + "\n\n" + listing)
-				listed++
-			}
-			if content == "" {
-				contextSourceOmitted(ctx, ContextSourceSkills, ContextOmittedNotSelected)
-				return msgs
-			}
-			contextSourceSelected(ctx, ContextSourceSkills, listed, len(content), false)
-			return append(msgs, model.Message{Role: model.RoleSystem, Content: content})
+			return append(msgs, skillPins(ctx, a, catalog)...)
 		}
 	}
 	return catalog
@@ -1740,7 +1734,7 @@ func skillCapabilityManifest(a *agent.Agent) skills.CapabilityManifest {
 // routing is disabled or the config failed to load/parse; callers must
 // treat that as "route everything to whatever agent is already active."
 //
-// It also attaches a T1 fallback classifier (PRD P2-006 gap / G-012): when
+// With router.llm_fallback enabled, attach a T1 fallback classifier: when
 // the router's model is configured in routing.yaml, messages that match no
 // T0 pattern are classified by that cheap model instead of always defaulting
 // to the "code" intent. Failure to build the T1 provider (e.g. missing API
@@ -1767,7 +1761,7 @@ func setupRouter(ctx context.Context, cfg *config.Config, projectDir string, def
 		fmt.Fprintf(os.Stderr, "warning: build router: %v\n", err)
 		return nil, nil
 	}
-	if rcfg.Router.Model.Provider != "" && rcfg.Router.Model.Model != "" {
+	if cfg.Router.LLMFallback && rcfg.Router.Model.Provider != "" && rcfg.Router.Model.Model != "" {
 		modelConfig := resolveModelConfig(ctx, cfg, auth.NewStore(), defaultAgent, rcfg.Router.Model.Provider, rcfg.Router.Model.Model)
 		if modelConfig.APIKey != "" {
 			provider, err := agent.BuildProvider(modelConfig)
@@ -2047,6 +2041,12 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 	}
 	ctx = withTaskContract(ctx, contract)
 	ctx = o.applyResolvedModel(ctx, agentID, request.Message)
+	ctx = o.withThinkingPolicy(ctx, agentID, request.Message)
+	if selected, _ := ctx.Value(explicitSkillKey{}).(*skills.Skill); selected != nil {
+		if why := skills.CapabilityRejection(selected, effectiveCapabilityManifest(ctx, a)); why != "" {
+			return ExecutionResult{}, fmt.Errorf("cannot run skill %q with agent %q: %s", selected.Name, agentID, why)
+		}
+	}
 	sessionID := request.SessionID
 	if sessionID == "" {
 		sessionID = o.sessionID(agentID)
@@ -2564,7 +2564,8 @@ func (o *Orchestrator) assessStreamWithRepair(ctx context.Context, stream <-chan
 						complete(decision, pausedStopReason(ctx), nil)
 						return
 					}
-					if !decision.Disagreement {
+					if !decision.Disagreement || o.reportOnlyPending(request, decision) {
+						reportNote(decision)
 						complete(decision, execution.StopSuccess, nil)
 						return
 					}
@@ -2772,7 +2773,7 @@ func (o *Orchestrator) turnContext(ctx context.Context, message string) context.
 }
 
 func (o *Orchestrator) turnContextFor(ctx context.Context, message, agentID, sessionID string) context.Context {
-	ctx = context.WithValue(ctx, messageKey{}, message)
+	ctx = withTurnInput(ctx, message)
 	maxModelCalls := 0
 	if o.cfg != nil {
 		maxModelCalls = o.cfg.Session.MaxModelCallsPerTurn
@@ -3245,6 +3246,9 @@ func (o *Orchestrator) ThinkingLevel() string {
 	o.routingMu.Lock()
 	defer o.routingMu.Unlock()
 	a := o.ActiveAgent()
+	if o.adaptiveThinking && a != nil && !nativeThinkingUnsupported(a) {
+		return "auto"
+	}
 	if a == nil || !a.ReasoningConfig.Enabled {
 		return "off"
 	}
@@ -3258,7 +3262,7 @@ func (o *Orchestrator) ThinkingLevel() string {
 }
 
 // SetThinking enables or disables provider-native thinking on every loaded
-// agent. level is off, low, medium, high, xhigh, or max. off keeps each
+// agent. level is auto, off, low, medium, high, xhigh, or max. off keeps each
 // agent's current effort, which still bounds output on providers that apply
 // effort without thinking (Anthropic). Gemini agents that have tools
 // are skipped because Chronos cannot yet preserve their signed thought
@@ -3270,6 +3274,12 @@ func (o *Orchestrator) SetThinking(level string) error {
 	var cfg model.ReasoningConfig
 	off := false
 	switch level {
+	case "auto":
+		if err := o.validateThinkingPolicy(); err != nil {
+			return err
+		}
+		o.adaptiveThinking = true
+		return nil
 	case "off", "none", "false", "0":
 		off = true
 	case "low", "medium", "high", "xhigh", "max":
@@ -3280,9 +3290,10 @@ func (o *Orchestrator) SetThinking(level string) error {
 			Summary:      true,
 		}
 	default:
-		return fmt.Errorf("thinking level %q is invalid (want off, low, medium, high, xhigh, or max)", level)
+		return fmt.Errorf("thinking level %q is invalid (want auto, off, low, medium, high, xhigh, or max)", level)
 	}
 
+	o.adaptiveThinking = false
 	skipped := 0
 	for _, a := range o.agents {
 		if a == nil {
@@ -3518,19 +3529,6 @@ func (o *Orchestrator) MCPStatuses() []mcpdiscover.ServerStatus {
 		return out[i].Name < out[j].Name
 	})
 	return out
-}
-
-func (o *Orchestrator) MCPSourceStatuses() []mcpdiscover.SourceStatus {
-	o.mcpMu.Lock()
-	defer o.mcpMu.Unlock()
-	statuses := append([]mcpdiscover.SourceStatus(nil), o.mcpDiscovery.Sources...)
-	for i := range statuses {
-		statuses[i].Servers = append([]mcp.ServerConfig(nil), statuses[i].Servers...)
-		for j := range statuses[i].Servers {
-			statuses[i].Servers[j].Args = append([]string(nil), statuses[i].Servers[j].Args...)
-		}
-	}
-	return statuses
 }
 
 func (o *Orchestrator) ConnectMCP(ctx context.Context, name string) (mcpdiscover.ServerStatus, error) {
@@ -3793,7 +3791,6 @@ func (o *Orchestrator) reloadMCPDiscovery(snapshot mcpdiscover.Snapshot) {
 	if o.mcpClosed {
 		return
 	}
-	o.mcpDiscovery = snapshot
 	for i, id := range sortedAgentIDs(o.agents) {
 		if i >= len(o.mcpRuntimes) || o.mcpRuntimes[i] == nil {
 			continue
@@ -3833,12 +3830,6 @@ func (o *Orchestrator) GetAgent(id string) (*agent.Agent, bool) {
 
 func (o *Orchestrator) Store() storage.Storage {
 	return o.store
-}
-
-// GraphStore returns the code graph backend, or nil if the index could not
-// be opened at startup.
-func (o *Orchestrator) GraphStore() graph.Backend {
-	return o.graphStore
 }
 
 // SessionManager returns the session lifecycle manager (PRD P2-001), used by
@@ -3914,7 +3905,8 @@ func (o *Orchestrator) CompactActiveSession(ctx context.Context) error {
 	if o.budget != nil {
 		o.budget.ResetSession(sessionID)
 	}
-	if err := a.CompactSession(ctx, sessionID); err != nil {
+	// Scope summary model calls to the same session as the checkpoint.
+	if err := a.CompactSession(storage.WithSession(ctx, sessionID), sessionID); err != nil {
 		return fmt.Errorf("compact session: %w", err)
 	}
 	if o.budget != nil {
@@ -3989,16 +3981,6 @@ func (o *Orchestrator) currentUSDBudget() *budget.Tracker {
 // detection failed.
 func (o *Orchestrator) Workspace() *workspace.Info {
 	return o.workspace
-}
-
-// ActivationBuffer returns the spreading activation buffer (PRD P3-007).
-func (o *Orchestrator) ActivationBuffer() *activation.Buffer {
-	return o.actBuf
-}
-
-// AttentionBudgeter returns the attention budgeter (PRD P3-008).
-func (o *Orchestrator) AttentionBudgeter() *attention.Budgeter {
-	return o.attBudget
 }
 
 // Teams returns all built teams (PRD P4-001).
@@ -4272,7 +4254,14 @@ func openStorage(cfg *config.Config) (storage.Storage, string, error) {
 				return nil, "", fmt.Errorf("create storage dir %s: %w", dir, err)
 			}
 		}
-		store, err := sqlite.New(dsn)
+		// Use the append-oriented journal only for managed local databases.
+		// Preserve the plain path for callers, and never rewrite custom DSNs.
+		connection := dsn
+		if dsn == filepath.Join(paths.Dir, "sessions.db") && cfg.SessionsDBOverride == "" &&
+			(configuredDSN == "" || configuredDSN == filepath.Join(config.ConfigDirName, "sessions.db")) && !strings.Contains(dsn, "?") {
+			connection += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+		}
+		store, err := sqlite.New(connection)
 		if err != nil {
 			return nil, "", fmt.Errorf("sqlite: %w", err)
 		}

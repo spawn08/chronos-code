@@ -31,6 +31,8 @@ Chronos Code is an AI coding agent built on the [Chronos](https://github.com/spa
 
 Everything you'd normally tune in code lives in YAML: agents, skills, guardrails, security policy, model routing, and MCP servers. It works on first run with embedded defaults. `chronos-code init` exports those defaults into your project so you can edit them.
 
+[Fix your first bug](https://spawn08.github.io/chronos-code/getting-started) · [Follow a turn](https://spawn08.github.io/chronos-code/agent-loop) · [Memory and sessions](https://spawn08.github.io/chronos-code/memory-and-sessions) · [Web search](https://spawn08.github.io/chronos-code/web-search)
+
 ## Highlights
 
 | | |
@@ -39,10 +41,10 @@ Everything you'd normally tune in code lives in YAML: agents, skills, guardrails
 | 🤝 **Primary agent + specialists** | `chronos-code` owns the conversation. Specialists run via `spawn_subagent` or `@agent_id`. |
 | 🕸️ **Code graph** | Go via `go/parser`, plus 17 languages through a pure-Go tree-sitter runtime, with cross-repo federation. Included in every build. |
 | 🪜 **Tiered routing** | Graph tools (T0) first, then cheap models (T1), then frontier models (T2). Complexity paths cap tool-call counts. |
-| 🧠 **Sessions & layered memory** | Resumable SQLite sessions with compaction checkpoints. Episodic, procedural, semantic, and org-scoped memory. |
+| 🧠 **Sessions & notes** | Resumable SQLite sessions and explicit project-local YAML notes. Layered memory and prior-session summaries are opt-in. |
 | 🛡️ **Security floor** | Injection detection, secret scanning, PII filtering, and cost caps. Project policy and `--yolo` can't weaken them. |
 | 🔌 **MCP, both ways** | Consumes stdio and HTTPS SSE servers from `.mcp.json`, and serves its own code graph to other MCP hosts. |
-| 📈 **Review-gated learning** | Turns session traces into YAML suggestions that you accept or reject. Nothing is applied automatically. |
+| 📈 **Review-gated learning** | When enabled, turns session traces into YAML suggestions that you accept or reject. Nothing is applied automatically. |
 | 🖥️ **Three surfaces, one runtime** | Interactive TUI, headless `run`, and an HTTP API (`serve`) all share one orchestrator. |
 
 ## Installation
@@ -205,7 +207,7 @@ Each agent is a YAML file. Run `chronos-code init` and edit `.chronos-code/agent
 .mcp.json            # project MCP servers (repo root)
 ```
 
-Runtime databases live under `~/.chronos-code/projects/<name>-<id>/` (override the root with `CHRONOS_CODE_DATA_HOME`). Existing project databases are imported from verified SQLite snapshots, and the originals are kept. A shared, partitioned `~/.chronos-code/memory.db` provides user and organization recall across projects. See [Harness reliability, layered memory, and hooks](docs/harness-memory.md).
+Runtime databases live under `~/.chronos-code/projects/<name>-<id>/` (override the root with `CHRONOS_CODE_DATA_HOME`). Existing project databases are imported from verified SQLite snapshots, and the originals are kept. With `memory.layered_enabled: true`, a shared, partitioned `~/.chronos-code/memory.db` provides user and organization recall across projects. See [Harness reliability, layered memory, and hooks](docs/harness-memory.md).
 
 ### Precedence
 
@@ -260,7 +262,7 @@ mcp:
   discovery_enabled: false
 ```
 
-Restart after changing these. `memory.enabled: false` stops both persistence and recall. The embedded security floor stays on regardless. If you need to reverse a `.mcp.json` change, restore it from the atomic-write backup in the same directory. See the [rollback guide](https://spawn08.github.io/chronos-code/).
+Restart after changing these. `memory.enabled: false` disables agent note storage and recall, not session history. The embedded security floor stays on regardless. If you need to reverse a `.mcp.json` change, restore it from the atomic-write backup in the same directory. See the [rollback guide](https://spawn08.github.io/chronos-code/).
 
 </details>
 
@@ -270,7 +272,8 @@ Restart after changing these. `memory.enabled: false` stops both persistence and
 |---|---|
 | Code graph (Go + 17 tree-sitter languages), SQLite sessions, deterministic YAML memory | ✅ Default |
 | Verification | ✅ `report` by default · `enforce` opt-in |
-| Learning suggestions | ✅ On, human review required (`auto_distill: false`) |
+| Learning suggestions | 🔧 Opt-in, human review required (`auto_distill: false`) |
+| Web search | 🔧 Opt-in: `web_search.provider: brave` plus `BRAVE_SEARCH_API_KEY` |
 | PostgreSQL storage | 🔧 Optional `postgres` build |
 | LSP tools | 🔧 Optional `lsp` build |
 | Delivery-strategy policy | 👀 `ppd.mode: shadow` (default) runs explicit `/ppd` requests as a rolling plan and only hints otherwise · `enabled` runs every qualifying request that way · `disabled` skips |

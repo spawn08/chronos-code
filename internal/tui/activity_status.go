@@ -41,7 +41,7 @@ func (m *appModel) activityStatus() string {
 			label = fmt.Sprintf("running · %d tools", m.pendingToolCalls)
 		}
 		if !m.turnInterrupted && m.sending && m.workLabel != "" {
-			label = truncateToWidth(m.workLabel, max(6, m.width-10))
+			label = truncateToWidth(chromeText(m.workLabel), max(6, m.width-10))
 		}
 	}
 	if m.approval != nil {

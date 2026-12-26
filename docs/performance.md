@@ -1,5 +1,55 @@
 # Tool latency and cost accounting
 
+## Interactive request and storage measurements
+
+Chronos keeps explicit graph, read, edit, execution and recovery tools because
+permissions, file freshness, plan mode and audit evidence depend on them. It
+moves secondary schemas behind discovery rather than moving those checks into
+shell instructions. See [the agent loop](docs/agent-loop.md).
+
+| Primary agent, isolated workspace | `0fbe8d6` | `2a66ed5` | Current |
+|---|---:|---:|---:|
+| Embedded primary prompt, estimated tokens | 667 | 304 | 142 |
+| Initial function schemas (interactive) | 21 | 17 | 8 |
+| JSON bytes of the schema list | 14,938 | 12,680 | 4,664 |
+
+See the [live evaluation](../benchmark/harness/README.md) for graded outcomes
+and latency on two Azure models. Those runs are preapproved in isolated containers:
+`tools.shell_first` projects just shell and two discovery/dispatch definitions;
+it does not change the underlying registry, permission grants or session log.
+
+The prompt measurement excludes pinned policies, skills, history and tool
+schemas. The schema test captures an offline provider request, not billed
+usage. Recheck with:
+
+```sh
+go test -tags "$(make -s grammar-tags)" ./internal/eval ./internal/orchestrator \
+  -run 'Test(PromptTokenBudget|InteractivePolicyBudget|EmbeddedInteractiveRequest)$' -v
+```
+
+### Why keep SQLite sessions?
+
+A local microbenchmark on an Apple M4 Pro, Go 1.27.5, compared the Chronos
+SQLite adapter with a prototype append-only JSONL event file. Medians of
+three runs, 350 ms per sample, with the same ~2 KiB tool payload and a fresh
+store per run:
+
+| Storage | Single append | Replay 200 events |
+|---|---:|---:|
+| SQLite, existing defaults | 462 µs | 719 µs |
+| SQLite, WAL + synchronous FULL | 69 µs | 794 µs |
+| JSONL, `File.Sync` per record | 3,837 µs | 1,421 µs |
+
+Appends used `AppendEvent` or `json.Encoder.Encode` on an open append handle
+followed by `Sync`. Replay used `ListEvents` or opened the file and decoded
+all records into the same event type. This is not a benchmark of the other
+agent, a durability equivalence test or an end-to-end speedup. Buffered writes,
+other filesystems and larger histories can produce different results. WAL
+traded a small replay slowdown against the previous SQLite mode for lower
+append latency. It keeps indexed history, idempotent event IDs and existing
+resume semantics without a second backend. Explicit DSNs keep their settings.
+Use managed WAL storage on local disk, not a network filesystem.
+
 ## Implemented optimizations
 
 - **Concurrent bounded reads/searches.** `incctx.Wrap` and `WrapGrep` mark
@@ -61,8 +111,9 @@ There are distinct critical paths:
    connections. Project-document rendering can call a summarizer when one is
    configured and the documents exceed its budget. The models.dev network
    refresh is already asynchronous.
-2. **Before the first main-agent request:** deterministic routing can fall back
-   to a separate T1 model classifier; prompt preparation loads selected context;
+2. **Before the first main-agent request:** intent routing is local by default;
+   `router.llm_fallback: true` enables a separate classifier call for unmatched
+   messages using the model and token budget in `routing.yaml`; prompt preparation loads selected context;
    session restoration/compaction and preflight also cost time.
 3. **At the provider:** queueing, network time, processing the prompt, and
    generation/reasoning precede useful output. The bundled `strategy: cot`
@@ -121,6 +172,15 @@ an existing graph snapshot, and refresh in the background. Graph tools must
 still await verified freshness or explicitly fall back to source. This needs
 lifecycle/readiness handling; merely putting startup in a goroutine is unsafe.
 
+## Cache policy
+
+Interactive runs use the provider's normal short prompt cache by default.
+For Anthropic, a five-minute cache write costs 1.25× base input rather than
+2× for an hour. A longer lifetime can still save money across idle gaps:
+set `defaults.model.prompt_cache_ttl: "1h"` for the static prefix. The
+conversation tail has a separate `prompt_cache_tail_ttl` setting. Compare
+cache creation **and** reads on representative sessions before changing these.
+
 ## Is the TUI cost cache-aware?
 
 **Yes, for calls recorded by the session budget hook.**
@@ -134,7 +194,8 @@ lifecycle/readiness handling; merely putting startup in a goroutine is unsafe.
 - `budget.ModelPrice.costWithCache` applies per-model rates and long-context
   tiers to the full prompt window. Actual cost is rounded to microdollars;
   the TUI renders four decimal places.
-- Pre-call reservations conservatively assume full-price input. After the
+- Pre-call reservations allow for cold cache writes at the highest configured
+  input or write rate. After the
   response, reconciliation replaces the reservation with cache-aware spend.
   The TUI displays reconciled spend, not the outstanding reservation.
 
@@ -164,4 +225,5 @@ Use `/usage` for the cache read/write breakdown.
 Thus the display is a **cache-aware estimate of recorded calls**, not a complete
 provider invoice. Full accounting requires a shared provider-level usage recorder
 for main-agent and helper calls, with persisted call IDs, retry/error usage, and
-session restoration. The performance changes above do not alter billing math.
+session restoration. Task and stream totals use individual provider rounds,
+including delegated calls. An SDK turn summary is not a second billable event.

@@ -35,6 +35,7 @@ type taskRuntime struct {
 	budget           *execution.TaskBudget
 	usageMu          sync.Mutex
 	usage            model.Usage
+	roundUsage       bool
 	costMicrodollars int64
 	// refusesShell reports whether the security policy refuses a shell
 	// command outright; nil refuses nothing.
@@ -127,10 +128,28 @@ func (r *taskRuntime) beforeToolCall() error {
 	return r.budget.ConsumeToolCall()
 }
 
+// recordModelUsage is the SDK turn-summary fallback for agents built without
+// the budget hook. Never price a summary on top of its individual rounds.
 func (r *taskRuntime) recordModelUsage(modelID string, usage model.Usage) error {
-	tokens := int64(usage.UncachedPromptTokens() + usage.CacheCreationTokens + usage.CompletionTokens)
+	if zeroUsage(usage) {
+		return nil
+	}
+	r.usageMu.Lock()
+	defer r.usageMu.Unlock()
+	if r.roundUsage {
+		return nil
+	}
+	price, err := budget.PriceForModel(modelID)
+	return r.addUsageLocked(usage, price, err)
+}
+
+func (r *taskRuntime) addUsageLocked(usage model.Usage, price budget.ModelPrice, priceErr error) error {
+	// A delegated call may use a different cache convention. Normalize each
+	// prompt before adding it; Usage.Add assumes a single provider throughout.
+	usage.PromptTokens = usage.UncachedPromptTokens()
+	usage.CacheReadInPrompt = false
+	tokens := int64(usage.PromptTokens + usage.CacheCreationTokens + usage.CompletionTokens)
 	var cost int64
-	price, priceErr := budget.PriceForModel(modelID)
 	if priceErr == nil {
 		incurred, err := price.IncurredCost(usage)
 		if err != nil {
@@ -140,10 +159,8 @@ func (r *taskRuntime) recordModelUsage(modelID string, usage model.Usage) error 
 	} else if r.budget.Snapshot().Limits.CostMicrodollars > 0 {
 		return priceErr
 	}
-	r.usageMu.Lock()
 	r.usage.Add(usage)
 	r.costMicrodollars += cost
-	r.usageMu.Unlock()
 	return r.budget.AddUsage(tokens, cost)
 }
 
@@ -191,10 +208,10 @@ func (r *taskRuntime) recordCommand(command string, class execution.CommandClass
 }
 
 func (r *taskRuntime) recordCommandAt(directory, command string, class execution.CommandClass, exitCode *int, terminal execution.TerminalState, scopes []execution.Scope, provenance execution.EvidenceProvenance, startedAt, completedAt time.Time, revision ...uint64) (execution.Event, error) {
-	return r.recordCommandEvidenceAt(directory, command, command, class, exitCode, terminal, scopes, provenance, startedAt, completedAt, revision...)
+	return r.recordCommandEvidenceAt(directory, command, command, "", class, exitCode, terminal, scopes, provenance, startedAt, completedAt, revision...)
 }
 
-func (r *taskRuntime) recordCommandEvidenceAt(directory, command, scopeCommand string, class execution.CommandClass, exitCode *int, terminal execution.TerminalState, scopes []execution.Scope, provenance execution.EvidenceProvenance, startedAt, completedAt time.Time, revision ...uint64) (execution.Event, error) {
+func (r *taskRuntime) recordCommandEvidenceAt(directory, command, scopeCommand, output string, class execution.CommandClass, exitCode *int, terminal execution.TerminalState, scopes []execution.Scope, provenance execution.EvidenceProvenance, startedAt, completedAt time.Time, revision ...uint64) (execution.Event, error) {
 	ctx := r.observationCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -202,6 +219,12 @@ func (r *taskRuntime) recordCommandEvidenceAt(directory, command, scopeCommand s
 	inferred, err := checks.Infer(ctx, r.workspaceRoot, directory, scopeCommand)
 	if err != nil {
 		return execution.Event{}, fmt.Errorf("infer verification coverage: %w", err)
+	}
+	if checks.IsUnittest(scopeCommand) {
+		scopes = nil // Only the actual discovery directory can be certified.
+		if exitCode != nil && *exitCode == 0 && !unittestPassed.MatchString(output) {
+			inferred.Known = false
+		}
 	}
 	if len(scopes) == 0 {
 		if !inferred.Known || len(inferred.Scopes) == 0 {

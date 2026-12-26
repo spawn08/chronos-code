@@ -16,10 +16,11 @@ import (
 const deferredSchemaLimit = 20
 
 type deferredToolsHook struct {
-	core []string
+	core       []string
+	shellFirst func(context.Context) bool
 }
 
-func (h deferredToolsHook) Before(_ context.Context, evt *hooks.Event) error {
+func (h deferredToolsHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if evt == nil || evt.Type != hooks.EventModelCallBefore {
 		return nil
 	}
@@ -31,8 +32,17 @@ func (h deferredToolsHook) Before(_ context.Context, evt *hooks.Event) error {
 	for _, def := range req.Tools {
 		available[def.Function.Name] = def
 	}
-	tools := make([]model.ToolDefinition, 0, len(h.core))
-	for _, name := range h.core {
+	order := h.core
+	if _, present := available["shell"]; present && h.shellFirst != nil && h.shellFirst(ctx) {
+		order = []string{"shell", "discover_tools", "call_tool"}
+		// Project the schema, not the tool. Preserve normal policy and journaling.
+		sh := available["shell"]
+		sh.Function.Description = "Primary tool: noninteractive sh -c in the workspace. Use it directly for routine work including Git. Batch related steps. Long commands yield shell_id for await_shell."
+		sh.Function.Parameters = map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}, "required": []string{"command"}}
+		available["shell"] = sh
+	}
+	tools := make([]model.ToolDefinition, 0, len(order))
+	for _, name := range order {
 		if def, exists := available[name]; exists {
 			tools = append(tools, def)
 		}
@@ -55,13 +65,28 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 			order = append(order, name)
 		}
 	}
+	shellCore := map[string]bool{"shell": true, "discover_tools": true, "call_tool": true}
+	shellFirst := func(ctx context.Context) bool {
+		if !core["shell"] || !o.cfg.Tools.ShellFirst || !o.permissionSkip.Load() || o.PlanMode() || a.ID != o.primary || ctx.Value(childContextKey{}) != nil {
+			return false
+		}
+		sh, ok := a.Tools.Get("shell")
+		return ok && sh.Permission != tool.PermDeny && sh.Handler != nil
+	}
+	selected := func(ctx context.Context) map[string]bool {
+		if shellFirst(ctx) {
+			return shellCore
+		}
+		return core
+	}
 	a.Tools.Register(&tool.Definition{
 		Name: "discover_tools", Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead},
-		Description: "Discover specialized schemas by namespace, exact name, or query. Returns at most 20 schemas; narrow a truncated query. Use call_tool to execute; discovery does not grant authority.",
+		Description: "Find up to 20 specialized schemas by namespace, exact name or query. Narrow truncated results.",
 		Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"namespace": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"},
 		}},
-		Handler: func(_ context.Context, args map[string]any) (any, error) {
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			core := selected(ctx)
 			namespace, err := discoveryString(args, "namespace")
 			if err != nil {
 				return nil, err
@@ -121,7 +146,7 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 	})
 	a.Tools.Register(&tool.Definition{
 		Name: "call_tool", Permission: tool.PermAllow,
-		Description: "Execute a discovered tool with its normal authorization, approvals, hooks and output wrappers. Dispatch is ordered; never dispatch call_tool or discover_tools.",
+		Description: "Run a discovered tool using its exact name without a namespace prefix. Normal permissions apply.",
 		Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"name": map[string]any{"type": "string", "minLength": 1}, "arguments": map[string]any{"type": "object"},
 		}, "required": []string{"name", "arguments"}},
@@ -153,14 +178,19 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 			return result, err
 		},
 	})
-	a.Hooks = append(a.Hooks, deferredToolsHook{core: order})
+	a.Hooks = append(a.Hooks, deferredToolsHook{core: order, shellFirst: shellFirst})
 	prev := a.ContextPinsFn
 	a.ContextPinsFn = func(ctx context.Context) []model.Message {
 		var pins []model.Message
 		if prev != nil {
 			pins = append(pins, prev(ctx)...)
 		}
-		return append(pins, model.Message{Role: model.RoleSystem, TurnScoped: true, Content: deferredCatalog(a.Tools, core)})
+		// Stable for this registry. Keep discovery out of repeated uncached
+		// recall and out of dynamic children that expose grants directly.
+		if child, _ := ctx.Value(childContextKey{}).(*childContext); child != nil {
+			return pins
+		}
+		return append(pins, model.Message{Role: model.RoleSystem, Name: "harness-tool-catalog", Content: deferredCatalog(a.Tools, selected(ctx))})
 	}
 }
 
@@ -220,14 +250,17 @@ func deferredCatalog(registry *tool.Registry, core map[string]bool) string {
 	}
 	sort.Strings(order)
 	var catalog strings.Builder
-	catalog.WriteString("Specialized tool catalog (current registry; availability is not authorization). Use discover_tools with namespace/name/query, then call_tool with name and arguments. Approvals and effect grants still apply.")
+	catalog.WriteString("Specialized tool catalog (current registry; permissions apply). Use discover_tools then call_tool:")
 	for i, namespace := range order {
 		if i == 24 || catalog.Len() > 3000 {
 			catalog.WriteString("\nAdditional namespaces omitted; discover_tools accepts a name or query.")
 			break
 		}
 		group := groups[namespace]
-		fmt.Fprintf(&catalog, "\n- %s: %d available, %d unavailable", validPrefix(namespace, 80), group.available, group.unavailable)
+		fmt.Fprintf(&catalog, "\n- %s: %d available", validPrefix(namespace, 80), group.available)
+		if group.unavailable > 0 {
+			fmt.Fprintf(&catalog, ", %d unavailable", group.unavailable)
+		}
 	}
 	return catalog.String()
 }
@@ -247,6 +280,8 @@ func toolNamespace(name string) string {
 		return "subagent"
 	}
 	switch name {
+	case "web_search":
+		return "web"
 	case "codebase_search", "codebase_context", "resolve_symbol", "graph_query", "find_callers", "find_implementations", "impact_analysis", "test_map", "codebase_map", "multi_resolution_view":
 		return "graph"
 	}

@@ -423,3 +423,55 @@ func TestScopedRulesOnlySuccessfulIntactModelDeliveryAllowsAccess(t *testing.T) 
 		t.Fatal("invocation state retained after completion")
 	}
 }
+
+func TestScopedRuleReusesOnlyAnIntactRootSystemPin(t *testing.T) {
+	root := t.TempDir()
+	const body = "Use the project runner."
+	const pin = "<project_instructions source=\"AGENTS.md\">\n" + body + "\n</project_instructions>"
+	scopedRulesFile(t, root, "AGENTS.md", body+"\n")
+	h := &scopedRulesHook{root: root}
+	ctx := scopedRulesContext(root, "dedup")
+	project := func(message model.Message) *model.ChatRequest {
+		t.Helper()
+		req := &model.ChatRequest{Messages: []model.Message{message, {Role: model.RoleUser, Content: "review"}}}
+		if err := h.Before(ctx, &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}); err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	for _, m := range []model.Message{{Role: model.RoleUser, Content: pin}, {Role: model.RoleSystem, Content: pin[:len(pin)-3]}, {Role: model.RoleSystem, Content: "Summary: " + body}, {Role: model.RoleSystem, Content: pin, TurnScoped: true}} {
+		if got := project(m); len(got.Messages) != 3 || !strings.Contains(got.Messages[2].Content, body) {
+			t.Fatalf("lost rule: %+v", got.Messages)
+		}
+	}
+	req := project(model.Message{Role: model.RoleSystem, Content: pin})
+	if len(req.Messages) != 2 || req.Messages[0].Content != pin {
+		t.Fatal("expected only the original pin and user request")
+	}
+	req.Messages, _ = trimMessages(model.NewTokenCounter("gpt-4o"), req.Messages, 0, 1)
+	if len(req.Messages) != 2 || req.Messages[0].Content != pin {
+		t.Fatal("dropped required system instructions")
+	}
+	evt := &hooks.Event{Type: hooks.EventModelCallAfter, Input: req, Output: &model.ChatResponse{Content: "seen"}}
+	req.Messages[0].Content = "truncated"
+	if err := h.After(ctx, evt); err != nil {
+		t.Fatal(err)
+	}
+	if err := scopedRulesTool(h, ctx, "file_read", "x.go"); !errors.Is(err, errScopedInstructionsNeeded) {
+		t.Fatal("partial instructions allowed access")
+	}
+	req.Messages[0].Content = pin
+	if err := h.After(ctx, evt); err != nil {
+		t.Fatal(err)
+	}
+	if err := scopedRulesTool(h, ctx, "file_read", "x.go"); err != nil {
+		t.Fatal(err)
+	}
+	scopedRulesFile(t, root, "AGENTS.md", "changed rule")
+	if err := scopedRulesTool(h, ctx, "file_read", "x.go"); !errors.Is(err, errScopedInstructionsNeeded) {
+		t.Fatal("stale pin allowed access")
+	}
+	if got := project(model.Message{Role: model.RoleSystem, Content: pin}); len(got.Messages) != 3 || !strings.Contains(got.Messages[2].Content, "changed rule") {
+		t.Fatal("lost changed rule")
+	}
+}

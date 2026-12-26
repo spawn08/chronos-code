@@ -110,19 +110,11 @@ func (e *streamEmitter) terminateInvalid(code execution.ErrorCode, category exec
 type streamBridge struct {
 	out      *streamEmitter
 	mu       sync.Mutex
-	model    func() string
 	final    strings.Builder
 	retries  int
 	requests int
-	last     model.Usage
 	byModel  map[string]execution.Usage
 	emitted  bool
-}
-
-// newStreamBridge reports usage under the model returned by modelID at the
-// time each request completes, since routing can change it mid-run.
-func newStreamBridge(out *streamEmitter, modelID func() string) *streamBridge {
-	return &streamBridge{out: out, model: modelID, byModel: map[string]execution.Usage{}}
 }
 
 // finalText is the text after the last tool round: the message the model
@@ -213,7 +205,8 @@ func (b *streamBridge) handleActivity(event chronosstream.Event) {
 	}
 }
 
-// chunk forwards one model stream chunk: text, reasoning and request usage.
+// chunk forwards text and reasoning. The SDK summary combines rounds and
+// excludes delegated usage, so only the provider hook records token counts.
 func (b *streamBridge) chunk(resp *model.ChatResponse) {
 	if resp == nil {
 		return
@@ -235,10 +228,6 @@ func (b *streamBridge) chunk(resp *model.ChatResponse) {
 		b.markText()
 		b.out.emit(execution.EventContent, execution.ContentPayload{Content: resp.Content, Delta: resp.Delta})
 	}
-	if resp.Delta || (resp.Usage.PromptTokens == 0 && resp.Usage.CompletionTokens == 0 && resp.Usage.CacheReadTokens == 0 && resp.Usage.CacheCreationTokens == 0) {
-		return
-	}
-	b.recordUsage(resp.Usage)
 }
 
 func (b *streamBridge) emittedText() bool {
@@ -253,16 +242,15 @@ func (b *streamBridge) markText() {
 	b.mu.Unlock()
 }
 
-// recordUsage emits one usage event per distinct request usage.
-func (b *streamBridge) recordUsage(usage model.Usage) {
-	b.mu.Lock()
-	if usage == b.last {
-		b.mu.Unlock()
+// Equal token counts on consecutive requests are still distinct calls.
+func (b *streamBridge) recordUsage(modelID string, usage model.Usage) {
+	usage.PromptTokens = usage.UncachedPromptTokens()
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.CacheReadTokens == 0 && usage.CacheCreationTokens == 0 {
 		return
 	}
-	b.last = usage
+	b.mu.Lock()
 	b.requests++
-	modelID, n := b.model(), b.requests
+	n := b.requests
 	entry := b.byModel[modelID]
 	entry.PromptTokens += usage.PromptTokens
 	entry.CompletionTokens += usage.CompletionTokens
@@ -282,10 +270,8 @@ func (b *streamBridge) recordUsage(usage model.Usage) {
 // ends the run before the first provider call.
 func runStreamJSON(ctx context.Context, orch *orchestrator.Orchestrator, request orchestrator.ExecutionRequest, out *streamEmitter, cwd string, requiredMCP []string) error {
 	provider, modelID := orch.EffectiveModelInfo()
-	bridge := newStreamBridge(out, func() string {
-		_, current := orch.EffectiveModelInfo()
-		return current
-	})
+	bridge := &streamBridge{out: out, byModel: map[string]execution.Usage{}}
+	ctx = orchestrator.WithModelUsageObserver(ctx, bridge.recordUsage)
 	activity, stop, subErr := orch.SubscribeActivity()
 	defer stop()
 	// A headless run is one-shot: nothing can await or kill background

@@ -2,12 +2,13 @@
 // `@type` JSDoc annotations allow editor autocompletion and type checking
 // (when paired with `@ts-check`).
 
+import { readFile } from 'node:fs/promises';
 import { themes as prismThemes } from 'prism-react-renderer';
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
   title: 'Chronos Code',
-  tagline: 'YAML-native AI coding agent harness built on the Chronos framework',
+  tagline: 'A coding agent for your terminal',
   favicon: 'img/favicon.ico',
 
   // GitHub Pages deployment config
@@ -20,18 +21,30 @@ const config = {
   trailingSlash: false,
 
   onBrokenLinks: 'throw',
-  onBrokenMarkdownLinks: 'warn',
+  onBrokenAnchors: 'throw',
+  onBrokenMarkdownLinks: 'throw',
 
   i18n: {
     defaultLocale: 'en',
     locales: ['en'],
   },
 
-  markdown: {
-    mermaid: true,
-  },
-
-  themes: ['@docusaurus/theme-mermaid'],
+  // Only the search dialog loads the generated index. Keep queries local.
+  plugins: [({siteDir}) => ({
+    name: 'local-search',
+    async allContentLoaded({allContent, actions}) {
+      const content = /** @type {import('@docusaurus/plugin-content-docs').LoadedContent} */
+        (allContent['docusaurus-plugin-content-docs'].default);
+      const index = await Promise.all(content.loadedVersions[0].docs.filter(doc => !doc.unlisted).map(async doc => {
+        const text = await readFile(doc.source.replace('@site', siteDir), 'utf8');
+        return {
+          title: doc.title, description: doc.description, url: doc.permalink,
+          terms: [...new Set(text.toLowerCase().match(/[a-z0-9_/-]+/g))].join(' '),
+        };
+      }));
+      await actions.createData('index.json', index);
+    },
+  })],
 
   presets: [
     [
@@ -47,6 +60,7 @@ const config = {
           showLastUpdateAuthor: false,
         },
         blog: {
+          onInlineAuthors: 'ignore',
           showReadingTime: true,
           editUrl: 'https://github.com/spawn08/chronos-code/tree/main/docs/',
           blogTitle: 'Chronos Code Announcements',
@@ -78,29 +92,15 @@ const config = {
         {
           name: 'description',
           content:
-            'Chronos Code — YAML-native AI coding agent harness. Agents, skills, guardrails, MCP, and persistent memory, all driven by YAML config.',
+            'Install Chronos Code, follow a task from prompt to passing test, and learn how to control context, tools and approvals.',
         },
         {
           property: 'og:description',
           content:
-            'Chronos Code — YAML-native AI coding agent harness. Agents, skills, guardrails, MCP, and persistent memory, all driven by YAML config.',
+            'Install Chronos Code, follow a task from prompt to passing test, and learn how to control context, tools and approvals.',
         },
         { property: 'og:type', content: 'website' },
       ],
-
-      // Mermaid diagram theme
-      mermaid: {
-        theme: { light: 'neutral', dark: 'dark' },
-        options: {
-          fontFamily:
-            '"ui-monospace", "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace',
-          fontSize: 14,
-          flowchart: {
-            curve: 'basis',
-            padding: 20,
-          },
-        },
-      },
 
       navbar: {
         title: 'Chronos Code',
@@ -109,13 +109,9 @@ const config = {
           src: 'img/logo.svg',
         },
         items: [
-          {
-            type: 'docSidebar',
-            sidebarId: 'mainSidebar',
-            position: 'left',
-            label: 'Docs',
-          },
-          { to: '/blog', label: 'Blog', position: 'left' },
+          { to: '/getting-started', label: 'Get started', position: 'left' },
+          { to: '/agent-loop', label: 'How it works', position: 'left' },
+          { to: '/configuration', label: 'Configuration', position: 'left' },
           {
             href: 'https://github.com/spawn08/chronos-code',
             label: 'GitHub',
@@ -159,7 +155,7 @@ const config = {
       prism: {
         theme: prismThemes.github,
         darkTheme: prismThemes.dracula,
-        additionalLanguages: ['bash', 'yaml', 'go', 'json', 'toml', 'diff'],
+        additionalLanguages: ['bash', 'powershell', 'yaml', 'go', 'json', 'toml', 'diff'],
       },
 
       colorMode: {
@@ -168,13 +164,6 @@ const config = {
         respectPrefersColorScheme: true,
       },
 
-      // Algolia DocSearch — configure when ready; remove the block to use the local search plugin
-      // algolia: {
-      //   appId: 'YOUR_APP_ID',
-      //   apiKey: 'YOUR_SEARCH_API_KEY',
-      //   indexName: 'chronos-code',
-      //   contextualSearch: true,
-      // },
     }),
 };
 

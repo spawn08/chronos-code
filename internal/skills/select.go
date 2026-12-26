@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Skills use progressive disclosure: every turn lists each available
-// skill's name and description (RenderCatalog), and the model loads a
+// Skills use progressive disclosure: each turn lists available names and
+// descriptions for custom skills (RenderCatalog), and the model loads a
 // skill's body on demand by name (Find), so it, not a keyword ranker,
 // judges relevance, and bodies cost context only when used.
 
@@ -24,7 +24,8 @@ type CapabilityManifest struct {
 	Tools   map[string]struct{}
 }
 
-func capabilityRejection(skill *Skill, manifest CapabilityManifest) string {
+// CapabilityRejection explains why an explicitly or automatically chosen skill cannot run.
+func CapabilityRejection(skill *Skill, manifest CapabilityManifest) string {
 	if skill == nil {
 		return "invalid skill"
 	}
@@ -45,17 +46,12 @@ func capabilityRejection(skill *Skill, manifest CapabilityManifest) string {
 	return ""
 }
 
-// CapabilityRejection returns an empty string when skill can run in manifest.
-func CapabilityRejection(skill *Skill, manifest CapabilityManifest) string {
-	return capabilityRejection(skill, manifest)
-}
-
-// Available returns the skills of all that can run in manifest, sorted by
+// Available returns model-invocable skills compatible with manifest, sorted by
 // name so the rendered catalog is stable across turns.
 func Available(all []*Skill, manifest CapabilityManifest) []*Skill {
 	out := make([]*Skill, 0, len(all))
 	for _, skill := range all {
-		if capabilityRejection(skill, manifest) == "" {
+		if skill != nil && !skill.ManualOnly && CapabilityRejection(skill, manifest) == "" {
 			out = append(out, skill)
 		}
 	}
@@ -82,13 +78,11 @@ func RenderCatalog(available []*Skill, toolName string) (string, int) {
 		return "", 0
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "<skill_catalog>\nSkills are instruction bundles for specific kinds of tasks. "+
-		"When a task clearly matches a skill's description, call %s with that skill's name and follow the returned instructions before doing the work. "+
-		"Do not load skills that do not clearly apply.\n", toolName)
+	fmt.Fprintf(&b, "<skill_catalog>\nOnly for a requested or project-specific workflow, call %s with that skill's name.\n", toolName)
 	listed := 0
 	for _, skill := range available {
 		line := "- " + skill.Name
-		if description := catalogDescription(skill); description != "" {
+		if description := catalogDescription(skill); description != "" && !strings.HasPrefix(skill.Source, "bundled:") {
 			line += ": " + description
 		}
 		if b.Len()+len(line)+len("\n</skill_catalog>") > MaxCatalogBytes {

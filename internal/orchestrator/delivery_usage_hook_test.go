@@ -56,12 +56,12 @@ func TestDeliveryModelHookPersistsObservedAndUnknownUsage(t *testing.T) {
 	if err := hook.Before(ctx, unknown); err != nil {
 		t.Fatal(err)
 	}
-	unknown.Type, unknown.Output = hooks.EventModelCallAfter, &model.ChatResponse{Usage: model.Usage{PromptTokens: 8, CompletionTokens: 3}}
+	unknown.Type, unknown.Output = hooks.EventModelCallAfter, &model.ChatResponse{Usage: model.Usage{PromptTokens: 108, CacheReadTokens: 100, CacheReadInPrompt: true, CompletionTokens: 3}}
 	if err := hook.After(ctx, unknown); err != nil {
 		t.Fatal(err)
 	}
 	usage, err = store.Usage(ctx, scope, "delivery")
-	if err != nil || usage.InputTokens != 13 || usage.OutputTokens != 5 || usage.CostKnown || usage.SpentMicrodollars != 45 {
+	if err != nil || usage.InputTokens != 13 || usage.CacheReadTokens != 100 || usage.OutputTokens != 5 || usage.CostKnown || usage.SpentMicrodollars != 45 {
 		t.Fatalf("unknown-price usage = %+v, error = %v", usage, err)
 	}
 }

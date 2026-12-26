@@ -66,6 +66,15 @@ To use a skill:
 - **Ask for it explicitly** in the app with `/add-migration create a table for invoices`.
 - List skills with `/skills` or `chronos-code skills list`. Show one with `chronos-code skills show <name>`.
 
+For a procedure you only want to start yourself, add `disable-model-invocation: true`
+to its `SKILL.md` frontmatter. The skill stays in `/skills`, but its name and
+instructions are omitted from automatic discovery and the model cannot load it
+through the skill tool. Run it with `/release prepare the changelog` (for a
+skill named `release`). This is not file access control. Neither automatic nor
+explicit selection grants tools: `tools_required` and `model_hint` must match
+the active agent. Delegated tasks get their own catalog, not the caller's
+selected procedure or recall. Give each a concrete goal and the evidence it needs.
+
 Skills are also found in the folders other tools use (`.claude/skills`, `.agents/skills`, `.cursor/skills`, `.github/skills`, and others), both in your project and in your home folder. Existing skills keep working. Put personal skills in `~/.chronos-code/skills/`.
 
 ## Custom agents

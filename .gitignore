@@ -19,3 +19,6 @@ docs/.cache-loader/
 # ── Claude Code local state (worktrees, task locks) ────────────────────────
 .claude/worktrees/
 .claude/scheduled_tasks.lock
+
+# Python analysis caches
+__pycache__/

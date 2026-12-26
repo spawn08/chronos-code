@@ -22,20 +22,20 @@ func (s terminalStyle) Width(width int) terminalStyle {
 }
 
 var (
-	colorPrimary  = lipgloss.Color("#7C8CFF")
-	colorAccent   = lipgloss.Color("#7C8CFF")
-	colorAgent    = lipgloss.Color("#4EC9B0")
-	colorUser     = lipgloss.Color("#569CD6")
-	colorTool     = lipgloss.Color("#C586C0")
-	colorError    = lipgloss.Color("#F44747")
-	colorDim      = lipgloss.Color("#9A9A9A")
-	colorSubtle   = lipgloss.Color("#3C3C3C")
-	colorText     = lipgloss.Color("#D4D4D4")
-	colorAdded    = lipgloss.Color("#4EC9B0")
-	colorRemoved  = lipgloss.Color("#F44747")
-	colorCodeBg   = lipgloss.Color("#1A1A1A")
-	colorCodeFg   = lipgloss.Color("#CE9178")
-	colorChromeBg = lipgloss.Color("#16161E")
+	colorPrimary  = lipgloss.Color("#FFA46B")
+	colorAccent   = lipgloss.Color("#FFB486")
+	colorAgent    = lipgloss.Color("#60D9BD")
+	colorUser     = lipgloss.Color("#88C8FF")
+	colorTool     = lipgloss.Color("#C6A5F5")
+	colorError    = lipgloss.Color("#FF818B")
+	colorDim      = lipgloss.Color("#99A6BD")
+	colorSubtle   = lipgloss.Color("#506079")
+	colorText     = lipgloss.Color("#E5EBF6")
+	colorAdded    = lipgloss.Color("#60D9BD")
+	colorRemoved  = lipgloss.Color("#FF818B")
+	colorCodeBg   = lipgloss.Color("#1C2432")
+	colorCodeFg   = lipgloss.Color("#F2BD88")
+	colorChromeBg = lipgloss.Color("#202538")
 )
 
 var (
@@ -62,11 +62,11 @@ var (
 			BorderForeground(colorSubtle).
 			Padding(0, 1))
 	styleModal = newTerminalStyle(lipgloss.NewStyle().
-			Border(lipgloss.DoubleBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(colorPrimary).
 			Padding(1, 2))
 	styleApprovalModal = newTerminalStyle(lipgloss.NewStyle().
-				Border(lipgloss.DoubleBorder()).
+				Border(lipgloss.RoundedBorder()).
 				BorderForeground(colorPrimary).
 				Padding(0, 1))
 
@@ -90,5 +90,6 @@ var (
 	styleStatusModel    = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Background(colorChromeBg))
 	styleStatusSub      = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorTool).Background(colorChromeBg))
 	styleStatusHookOK   = newTerminalStyle(lipgloss.NewStyle().Foreground(colorDim).Background(colorChromeBg))
+	styleStatusWarning  = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F5C577")).Background(colorChromeBg))
 	styleStatusHookFail = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorError).Background(colorChromeBg))
 )

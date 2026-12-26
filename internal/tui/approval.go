@@ -5,7 +5,6 @@ import (
 	"sync"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/spawn08/chronos/engine/tool"
 	"github.com/spawn08/chronos/storage"
 
 	"github.com/spawn08/chronos-code/internal/orchestrator"
@@ -14,7 +13,7 @@ import (
 
 // approvalRequestMsg asks the running Program to show a permission modal for
 // a tool call. It is sent from the agent's tool-execution goroutine (see
-// NewApprovalHandler below), never from the Update loop itself, so the
+// approvalBridge below), never from the Update loop itself, so the
 // modal's answer must come back over resp rather than a direct return value.
 type approvalRequestMsg struct {
 	toolName string
@@ -56,19 +55,6 @@ func (c *approvalCache) remember(sessionID, toolName string, decision approvalDe
 	} else if decision.always {
 		c.tools[approvalKey(sessionID, toolName)] = true
 	}
-}
-
-// NewApprovalHandler returns a tool.ApprovalFunc (engine/tool/registry.go)
-// that asks the given running Program to render a permission modal and
-// blocks until the user answers. Bubbletea already owns stdin for its own
-// key events, so — unlike the old REPL's InteractiveApproval — this cannot
-// read from a second bufio.Reader on stdin; that would race bubbletea for the
-// same fd. tea.Program.Send is the documented concurrency-safe bridge
-// instead: it's called from whatever goroutine is executing the tool call,
-// while Update (on the main event-loop goroutine) resolves resp once the user
-// presses y/n/a.
-func NewApprovalHandler(p *tea.Program) tool.ApprovalFunc {
-	return newApprovalBridge(p).toolApproval
 }
 
 // approvalBridge serves tool and plan approvals through one modal queue and

@@ -47,7 +47,7 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 	}
 	read := &tool.Definition{
 		Name: "read_artifact", Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead},
-		Description: "Read saved tool output or a shell log in this session. Use artifact_id from the result; shell:<shell_id> reads the full durable log, even after exit or restart. offset is 1-based (negative reads from the end); limit defaults to 200 lines. Output is bounded; continue at next_offset when needed.",
+		Description: "Read saved output by artifact_id or shell:<shell_id> after exit/restart. Lines are 1-based (negative from end); default 200. Continue at next_offset.",
 		Parameters: map[string]any{"type": "object", "properties": map[string]any{
 			"artifact_id": map[string]any{"type": "string"}, "offset": map[string]any{"type": "integer"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 400},
 			"byte_offset": map[string]any{"type": "integer", "description": "Byte range instead of lines; negative offsets read from EOF. Use for very large logs or JSON lines."}, "max_bytes": map[string]any{"type": "integer", "minimum": 1, "maximum": 32768},
@@ -137,7 +137,7 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 	})
 	a.Tools.Register(&tool.Definition{
 		Name: "read_history", Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead},
-		Description: "Recover persisted conversation and tool findings after compaction. Reads this session by default; an explicit prior session_id must belong to this project's storage and tenant. after_seq selects subsequent events; returns at most 20 messages and 32 KiB with next_seq.",
+		Description: "Read conversation and tool results after after_seq (current session by default, same project and tenant). Up to 20 messages/32 KiB; continue with next_seq.",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"after_seq": map[string]any{"type": "integer", "minimum": 0}, "session_id": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}}},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			sid, _ := args["session_id"].(string)
@@ -189,7 +189,7 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 		if prev != nil {
 			pins = prev(ctx)
 		}
-		return append(pins, model.Message{Role: model.RoleSystem, Content: "Saved findings remain available after compaction: use read_history or list_artifacts/read_artifact before repeating an investigation. Shell logs use artifact_id shell:<shell_id>; an unchanged file still needs a source read if its contents are no longer in your context."})
+		return append(pins, model.Message{Role: model.RoleSystem, Content: "After compaction use read_history or list_artifacts/read_artifact. Re-read missing source even when unchanged."})
 	}
 }
 

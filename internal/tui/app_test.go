@@ -2163,9 +2163,14 @@ func TestUsageSummaryShowsCacheHits(t *testing.T) {
 		SpentMicrodollars:   100,
 	}
 	m.lastModelCalls = 3
+	m.lastToolCalls = 5
 
 	summary := m.usageSummary()
-	for _, want := range []string{"cache read 12000", "cache write 80", "input 400", "output 20", "context 12500", "cache hit 96%", "session: input 0 │ cache read 0 │ cache write 0 │ output 0 │ cache hit n/a"} {
+	for _, want := range []string{
+		"Last turn: total input 12480", "uncached 480 (incl. 80 cache-write tokens)", "cached 12000", "output 20", "context 12500", "reuse 96%",
+		"3 model calls │ 5 tool calls", "Session: total input 0", "cached 0 │ reuse n/a", "0 model calls │ 0 tool calls",
+		"locally observed changes, not provider evictions", "tool schemas 0", "system prompt 0", "project instructions 0", "other 0", "compactions 0",
+	} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("usageSummary() = %q, want substring %q", summary, want)
 		}
@@ -2176,6 +2181,18 @@ func TestUsageSummaryShowsCacheHits(t *testing.T) {
 	status := m.usageStatus()
 	if !strings.Contains(status, "cache") {
 		t.Errorf("usageStatus() = %q, want cache hits", status)
+	}
+}
+
+func TestUsageSummaryInclusivePromptFallback(t *testing.T) {
+	m := newTestAppModel(t)
+	m.lastModelCalls = 1
+	m.lastKnownUsage = model.Usage{PromptTokens: 100, CacheReadInPrompt: true, CacheReadTokens: 75, CacheCreationTokens: 10, CompletionTokens: 12}
+	got := m.usageSummary()
+	for _, want := range []string{"total input 100 │ output 12", "uncached 25 (incl. 10 cache-write tokens)", "cached 75 │ reuse 75%", "1 model call │ 0 tool calls"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("usageSummary() = %q, want substring %q", got, want)
+		}
 	}
 }
 

@@ -1,0 +1,149 @@
+package orchestrator
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spawn08/chronos-code/internal/config"
+	"github.com/spawn08/chronos-code/internal/memory"
+	"github.com/spawn08/chronos-code/internal/verification"
+	"github.com/spawn08/chronos/sdk/agent"
+)
+
+func TestEmbeddedInteractiveRequest(t *testing.T) {
+	root, _ := runtimeTestEnvironment(t)
+	t.Chdir(root)
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range cfg.Agents {
+		cfg.Agents[i].Model = runtimeTestConfig(root).Agents[0].Model
+	}
+	cfg.MCP.Strict = true
+	ctx := t.Context()
+	o, err := New(ctx, cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	if o.runtimeMemory != nil || o.learningStore != nil {
+		t.Fatal("unexpected background persistence")
+	}
+	if _, err := o.MemoryStore().Add(memory.CategoryProject, "unrelated nebula note"); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err := o.sessionMgr.List(ctx, "coder", 10, 0); err != nil || len(sessions) != 0 {
+		t.Fatalf("unused coder sessions: %v, %v", sessions, err)
+	}
+	provider := &skillContextTestProvider{}
+	ctx = agent.WithModelProvider(ctx, provider)
+	if _, err = o.Execute(ctx, ExecutionRequest{Message: "Explain the project layout without edits."}); err != nil {
+		t.Fatal(err)
+	}
+	req := provider.request(0)
+	if strings.Contains(strings.Join(systemContents(req), "\n"), "nebula") {
+		t.Fatal("injected unrelated recent note")
+	}
+	schemas, err := json.Marshal(req.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, def := range req.Tools {
+		names = append(names, def.Function.Name)
+	}
+	t.Logf("%d schemas, %d JSON bytes: %v", len(names), len(schemas), names)
+	for _, name := range []string{"file_list", "list_artifacts", "kill_shell", "message_tool", "read_history", "read_artifact", "await_tool", "cancel_tool"} {
+		if slices.Contains(names, name) {
+			t.Fatalf("%s not deferred", name)
+		}
+		if _, err := o.ActiveAgent().Tools.Execute(ctx, "discover_tools", map[string]any{"name": name}); err != nil {
+			t.Fatalf("discover %s: %v", name, err)
+		}
+	}
+	if len(names) > 8 || len(schemas) > 6000 || len(names) == 0 {
+		t.Fatalf("unexpected default schema footprint")
+	}
+	// Projection changes only the model-facing copy. Plan mode and a return
+	// to normal confirmation must immediately restore the regular tools.
+	index := 0
+	project := func() []string {
+		t.Helper()
+		if _, err := o.Execute(ctx, ExecutionRequest{Message: "Explain the repository structure without changes."}); err != nil {
+			t.Fatal(err)
+		}
+		index++
+		projected := provider.request(index)
+		var tools []string
+		for _, tool := range projected.Tools {
+			tools = append(tools, tool.Function.Name)
+		}
+		return tools
+	}
+	o.SetSkipPermissions(true)
+	if got := project(); !slices.Equal(got, []string{"shell", "discover_tools", "call_tool"}) {
+		t.Fatalf("shell-first: %v", got)
+	}
+	if _, err := o.ActiveAgent().Tools.Execute(ctx, "discover_tools", map[string]any{"name": "file_read"}); err != nil {
+		t.Fatalf("hidden file tool unreachable: %v", err)
+	}
+	o.SetPlanMode(true)
+	if got := project(); !slices.Equal(got, names) {
+		t.Fatalf("plan tools: %v", got)
+	}
+	o.SetPlanMode(false)
+	o.SetSkipPermissions(false)
+	if got := project(); !slices.Equal(got, names) {
+		t.Fatalf("restored tools: %v", got)
+	}
+	if err := o.SwitchAgent("coder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Execute(ctx, ExecutionRequest{Message: "Explain this repository."}); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err := o.sessionMgr.List(ctx, "coder", 10, 0); err != nil || len(sessions) != 1 || sessions[0].ID != o.CurrentSessionID() {
+		t.Fatalf("first coder session: %v, %v", sessions, err)
+	}
+}
+
+func TestProjectedShellReceipts(t *testing.T) {
+	const receipt = `{"status":"exited","output":"one\ntwo","exit_code":0,"shell_id":"sh-1","log_path":"logs/test.log","artifact_id":"shell:sh-1","artifact_refs":{"artifact_id":"shell:sh-1"},"elapsed_ms":80}`
+	if got := compactShellResult(receipt); got != "Exit 0\none\ntwo" {
+		t.Fatal(got)
+	}
+	for _, change := range [][2]string{{"exited", "running"}, {`"exit_code":0`, `"exit_code":7`}, {`"output":`, `"truncated":true,"output":`}, {`"status":`, `"warning":"stale","status":`}, {"shell:sh-1", "shell:sh-2"}, {`"elapsed_ms":80`, `"elapsed_ms":80}garbage`}} {
+		raw := strings.Replace(receipt, change[0], change[1], 1)
+		if got := compactShellResult(raw); got != raw {
+			t.Errorf("lost receipt details %v: %q", change, got)
+		}
+	}
+}
+
+func TestReportOnlyForInferredPendingTests(t *testing.T) {
+	o := &Orchestrator{cfg: &config.Config{Tools: config.ToolsConfig{LeanContext: true}}}
+	req := ExecutionRequest{VerificationMode: verification.ModeReport}
+	decision := verification.Decision{Allowed: true, Disagreement: true, Obligations: []verification.Obligation{{Kind: verification.KindTest, Status: verification.StatusPending}}}
+	if !o.reportOnlyPending(req, decision) {
+		t.Fatal("inferred pending check should be reported without replay")
+	}
+	for _, status := range []verification.Status{verification.StatusFailed, verification.StatusStale, verification.StatusCancelled} {
+		decision.Obligations[0].Status = status
+		if o.reportOnlyPending(req, decision) {
+			t.Errorf("skipped %s check", status)
+		}
+	}
+	decision.Obligations[0].Status = verification.StatusPending
+	req.VerificationMode = verification.ModeEnforce
+	if o.reportOnlyPending(req, decision) {
+		t.Fatal("enforced check skipped")
+	}
+	req.VerificationMode = verification.ModeReport
+	req.VerificationObligations = decision.Obligations
+	if o.reportOnlyPending(req, decision) {
+		t.Fatal("explicit check skipped")
+	}
+}

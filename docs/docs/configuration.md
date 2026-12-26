@@ -128,6 +128,26 @@ defaults:
 
 You can also change it any time with `/think low|medium|high|off`.
 
+### Automatic reasoning effort
+
+Use `/think auto` in the terminal or `chronos-code run --thinking auto "Explain this package"` to choose effort once per request. Short questions normally get low effort. Larger changes and design tasks can use more. This is a local estimate, not a separate model call. The mapping is configurable:
+
+```yaml
+router:
+  adaptive_effort:
+    low: low
+    medium: medium
+    high: high
+```
+
+The setting is optional. For predictable behavior use `/think medium` or another supported fixed level. A fixed setting takes precedence. Automatic selection does not guarantee shorter responses or lower cost.
+
+## Prompt caching
+
+Azure v1 requests carry a stable opaque conversation key when prompt caching is enabled. A provider can still miss the cache. If it explicitly rejects the key, the adapter retries without the hint and remembers that response for that API surface. The legacy deployment API is unchanged.
+
+Keep related work in one session and check `/usage`. Compare **uncached input and output for a completed task**, not just the cache-hit percentage. Changing standing instructions, tools or model can change the reusable prefix. Compaction trades a model call and a new prefix for less history to process on future turns. It keeps complete exchanges together and retains the user request with them when the preservation budget permits.
+
 ## Long conversations
 
 Chronos Code summarizes older parts of a conversation automatically when it gets close to the model's limit:
@@ -154,6 +174,16 @@ long_running:
     seconds: 900
   no_progress_windows: 2       # pause after this many unproductive stretches in a row
 ```
+
+## Tool selection
+
+```yaml
+tools:
+  deferred_schemas: true   # send specialized argument schemas only on demand
+  shell_first: true        # smaller initial list when permission prompts were explicitly skipped
+```
+
+`tools.shell_first` does **not** authorize commands or switch off approval prompts. It only changes the initial tools shown to the primary agent when permissions have already been skipped. Set it to `false` to keep the regular list in those runs, for example if you have customized `tools.core_tools`. Use [plan mode](./using-chronos-code#plan-mode) for read-only investigation. See [How the agent works](./agent-loop#why-some-tools-appear-later) to understand dispatch calls.
 
 ## Checking its own work
 
@@ -188,14 +218,22 @@ Set `models_catalog.auto_refresh: false` (or `CHRONOS_CODE_DISABLE_MODELS_FETCH=
 
 ```yaml
 session:
+  recall_prior_summaries: false
   auto_resume: false        # true: reopen your last conversation on start
 
 memory:
   enabled: true             # false: don't save or recall memories
+  layered_enabled: false    # opt in to database-backed outcome memory
   auto_extract: true        # allow "remember: ..." messages in chat
 ```
 
 Sessions are stored per project under `~/.chronos-code/projects/`. Manage them with `chronos-code session list | delete <id> | export <id> <file>`.
+
+See [Memory and sessions](./memory-and-sessions) for where notes and conversations live, what reaches the model and how to remove them.
+
+## Web search
+
+Off by default. [Connect Brave Search](./web-search) with `web_search.provider: brave` and `BRAVE_SEARCH_API_KEY`. Keep the key out of YAML.
 
 ## Hooks
 
@@ -238,7 +276,7 @@ Chronos Code can suggest improvements (a new skill, a refined agent, a project p
 
 ```yaml
 learning:
-  enabled: true      # false: stop creating new suggestions
+  enabled: false     # true: opt in to trace-based learning
 ```
 
 ## Housekeeping
@@ -252,6 +290,7 @@ Old sessions, logs and temporary files are cleaned up according to retention rul
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, … | Provider credentials |
 | `CHRONOS_CODE_PROVIDER`, `CHRONOS_CODE_MODEL` | Override the main agent's model |
 | `CHRONOS_CODE_DISABLE_MODELS_FETCH` | Stop automatic model catalog downloads |
+| `BRAVE_SEARCH_API_KEY` | Optional Brave Search API key |
 | `CHRONOS_CODE_DATA_HOME` | Store sessions and runtime data somewhere other than `~/.chronos-code` |
 
 ## Global flags

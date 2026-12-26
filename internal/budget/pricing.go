@@ -1,7 +1,9 @@
 package budget
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"sync"
@@ -147,7 +149,10 @@ func bundledPriceTable() (map[string]ModelPrice, error) {
 
 func parsePricing(data []byte) (map[string]ModelPrice, error) {
 	var file pricingFile
-	if err := yaml.Unmarshal(data, &file); err != nil {
+	// A misspelled cache rate must not silently fall back to full input.
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&file); err != nil && err != io.EOF {
 		return nil, err
 	}
 	table := make(map[string]ModelPrice, len(file.Models))
@@ -155,6 +160,9 @@ func parsePricing(data []byte) (map[string]ModelPrice, error) {
 		key := strings.ToLower(strings.TrimSpace(id))
 		if key == "" {
 			return nil, fmt.Errorf("empty model ID")
+		}
+		if _, exists := table[key]; exists {
+			return nil, fmt.Errorf("duplicate model ID %q after normalization", key)
 		}
 		price, err := entry.price()
 		if err != nil {

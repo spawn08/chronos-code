@@ -37,7 +37,7 @@ var keys = keyMap{
 	AgentPicker:    key.NewBinding(key.WithKeys("ctrl+a"), key.WithHelp("ctrl+a", "agent picker")),
 	ModelPicker:    key.NewBinding(key.WithKeys("ctrl+m"), key.WithHelp("ctrl+m", "model picker")),
 	LoginWizard:    key.NewBinding(key.WithKeys("ctrl+l"), key.WithHelp("ctrl+l", "login")),
-	CommandPalette: key.NewBinding(key.WithKeys("ctrl+/"), key.WithHelp("ctrl+/", "command palette")),
+	CommandPalette: key.NewBinding(key.WithKeys("ctrl+/", "ctrl+p"), key.WithHelp("ctrl+/", "command palette")),
 	CopyLast:       key.NewBinding(key.WithKeys("ctrl+y", "ctrl+shift+c"), key.WithHelp("ctrl+y", "copy current response")),
 	CopyCode:       key.NewBinding(key.WithKeys("ctrl+shift+x"), key.WithHelp("ctrl+shift+x", "copy last code block")),
 	ToggleTools:    key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "expand or collapse tool calls")),
@@ -72,12 +72,12 @@ Commands:
   /agents            List all agents (* active, primary marked)
   /agent <id>        Switch to a specialist (or back to chronos-code)
   /model [name]      Show or switch the active model
-  /think [level]     Show or set native thinking (off|low|medium|high|xhigh|max)
+  /think [level]     Show or set native thinking (auto|off|low|medium|high|xhigh|max)
   /login [provider]  Sign in (Claude Code / Codex / API key / enterprise OAuth)
   /logout <provider> Remove provider authentication
   /whoami [provider] Show authentication status
   /context           Show model context and usage
-  /usage             Show token and USD usage
+  /usage             Show tokens, cost, calls and prompt cache reuse
   /stream            Toggle streaming on/off
   /session           Show current session and recent history
   /session list      Search sessions; Enter resumes, Tab inspects metadata
@@ -125,6 +125,8 @@ Commands:
 
 Keys:
   Inspection         up/down/pgup/pgdown scroll; left/right select; ctrl+y copy
+  esc                Return to live output, close a dialog, or interrupt a running turn
+  ctrl+p             Search commands by name or description; Tab edits before running
   enter              Send; while running, add to the running task
   Local controls     /copy, /mouse, /help, /perf and /quit run immediately
   alt+enter          Queue a follow-up to run after the current turn

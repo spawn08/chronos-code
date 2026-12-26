@@ -12,6 +12,7 @@ import (
 
 	"github.com/spawn08/chronos-code/internal/execution"
 	"github.com/spawn08/chronos-code/internal/session"
+	"github.com/spawn08/chronos-code/internal/skills"
 	"github.com/spawn08/chronos/engine/model"
 	"github.com/spawn08/chronos/engine/tool"
 	"github.com/spawn08/chronos/sdk/agent"
@@ -246,9 +247,12 @@ func (r *configuredAgentRunner) Run(ctx context.Context, spec harness.SubAgentSp
 	nextPath := append(append([]string(nil), path...), spec.Name)
 	runCtx = context.WithValue(runCtx, subagentPathKey{}, nextPath)
 	runCtx = context.WithValue(runCtx, subagentActiveKey{}, true)
-	// Relevance-ranked context (memory, diagnostics, learned patterns) is
-	// chosen for the delegated task, not the parent's user message.
-	runCtx = context.WithValue(runCtx, messageKey{}, task)
+	// A delegated assignment has its own recall and selection. Keep the shared
+	// budget, effect grants and workspace, not the caller's slash command or hints.
+	runCtx = withTurnInput(runCtx, task)
+	runCtx = context.WithValue(runCtx, explicitSkillKey{}, (*skills.Skill)(nil))
+	runCtx = context.WithValue(runCtx, repositoryContextKey{}, "")
+	runCtx = context.WithValue(runCtx, routingContextKey{}, "")
 	requestedTask := task
 	if runtime, ok := taskRuntimeFromContext(runCtx); ok {
 		task += runtime.boundedHandoff(task, subagentTaskLimit-size)

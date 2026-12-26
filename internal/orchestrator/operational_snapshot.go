@@ -27,6 +27,7 @@ type OperationalSnapshot struct {
 	VerificationMode  verification.Mode
 	Execution         ExecutionSnapshot
 	ActiveSpecialists []SpecialistSnapshot
+	Branch            string
 	ChangedPaths      []string
 	Checkpoints       []CheckpointSnapshot
 }
@@ -171,7 +172,7 @@ func (o *Orchestrator) OperationalState(ctx context.Context) OperationalSnapshot
 	})
 	snapshot.ActiveSpecialists = boundSpecialists(snapshot.ActiveSpecialists)
 
-	snapshot.ChangedPaths = o.vcsChangedPaths(ctx)
+	snapshot.Branch, snapshot.ChangedPaths = o.vcsSummary(ctx)
 	o.editsMu.Lock()
 	for i := len(o.edits) - 1; i >= 0 && len(snapshot.Checkpoints) < maxOperationalItems; i-- {
 		checkpoint := o.edits[i]
@@ -209,30 +210,40 @@ func boundStrings(values []string) []string {
 	return append([]string(nil), values...)
 }
 
-func (o *Orchestrator) vcsChangedPaths(ctx context.Context) []string {
+func (o *Orchestrator) vcsSummary(ctx context.Context) (string, []string) {
 	root := ""
 	if o.workspace != nil {
 		root = o.workspace.Root
 	}
 	if root == "" {
-		return nil
+		return "", nil
 	}
-	output, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all").Output()
+	output, err := exec.CommandContext(ctx, "git", "-C", root, "--no-optional-locks", "status", "--branch", "--porcelain=v1", "-z", "--untracked-files=all").Output()
 	if err != nil {
-		return nil
+		return "", nil
 	}
 	parts := strings.Split(string(output), "\x00")
+	branch := ""
+	if len(parts) > 0 && strings.HasPrefix(parts[0], "## ") {
+		ref, _, _ := strings.Cut(strings.TrimPrefix(parts[0], "## "), "...")
+		ref = strings.TrimPrefix(strings.TrimPrefix(ref, "No commits yet on "), "Initial commit on ")
+		if strings.HasPrefix(ref, "HEAD (") {
+			ref = "detached"
+		}
+		branch = ref
+		parts = parts[1:]
+	}
 	paths := make(map[string]struct{})
 	for i := 0; i < len(parts)-1; i++ {
 		record := parts[i]
 		if len(record) < 4 || record[2] != ' ' {
-			return nil
+			return "", nil
 		}
 		paths[record[3:]] = struct{}{}
 		if record[0] == 'R' || record[0] == 'C' || record[1] == 'R' || record[1] == 'C' {
 			i++
 			if i >= len(parts)-1 || parts[i] == "" {
-				return nil
+				return "", nil
 			}
 			paths[parts[i]] = struct{}{}
 		}
@@ -242,7 +253,25 @@ func (o *Orchestrator) vcsChangedPaths(ctx context.Context) []string {
 		result = append(result, path)
 	}
 	sort.Strings(result)
-	return boundStrings(result)
+	return branch, boundStrings(result)
+}
+
+// The full digest is for recovery, not a synthetic user message on every
+// round. Surface live uncertainty and stale checks even on otherwise clean turns.
+func (r *taskRuntime) liveDigest() string {
+	if r.ledger == nil || r.claimsPath != "" {
+		return r.recoveryDigest()
+	}
+	state, err := r.ledger.State()
+	if err != nil || len(state.Uncertainties) > 0 {
+		return r.recoveryDigest()
+	}
+	for _, v := range state.Verification {
+		if !v.Current {
+			return r.recoveryDigest()
+		}
+	}
+	return strings.Join(r.claimsDigest(), "\n")
 }
 
 // recoveryDigest uses observed task versions and ledger evidence, not VCS
