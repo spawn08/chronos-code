@@ -37,7 +37,9 @@ Use `/context` to check the budget and `/inspect context` to look for omissions.
 
 ## Why some tools appear later
 
-The default agent starts with tools for finding and reading code, making edits, running commands, planning, recovering results and managing work. Instead of sending every tool's argument schema with every request, the harness supplies a short catalog. The model can use `discover_tools` to find a specialized tool, then `call_tool` to run it. For example, you might see `web_search` or `list_artifacts` inside a dispatch call.
+In a normal interactive session, the primary agent starts with eight tools: `file_read`, `file_edit`, `file_write`, `shell`, `skill`, `codebase_search`, `discover_tools` and `call_tool`. Planning, history, background jobs and more specialized capabilities are available through a short catalog. The model can use `discover_tools` to find a specialized tool, then `call_tool` to run it. For example, you might see `web_search` or `list_artifacts` inside a dispatch call.
+
+When you explicitly skip permission prompts in an isolated environment, the primary agent normally starts with just `shell`, `discover_tools` and `call_tool`. This avoids sending file and graph schemas on every round. In plan mode it returns to the regular tool list; write restrictions still apply. You can [disable shell-first selection](./configuration#tool-selection).
 
 Discovery doesn't grant permission. A [policy denial](./security) still applies. If a slow call returns an ID, the agent can collect its result later. A shortened preview is not the complete output: ask for the relevant lines of the saved artifact before rerunning an expensive command.
 
@@ -52,4 +54,4 @@ Discovery doesn't grant permission. A [policy denial](./security) still applies.
 | A test wasn't run | Ask for the exact command, exit status and remaining gap. Run it yourself with `!node --test shipping.test.cjs` once shell commands are allowed. |
 | A small task is expensive | Check `/usage`. Every model round has a cost. Narrow the task, supply a test target or [set a budget](./configuration#cost-limits). |
 
-By default, verification **reports** gaps. It does not guarantee that an implementation is complete. Compare the result with your acceptance criteria and [review the working tree](./using-chronos-code#seeing-what-it-did) before committing.
+By default, verification **reports** gaps. A missing inferred test receipt can be disclosed without another model round. A failed check, stale evidence or an explicit check is different: the agent can still attempt a repair. It does not guarantee that an implementation is complete. Compare the result with your acceptance criteria and [review the working tree](./using-chronos-code#seeing-what-it-did) before committing.

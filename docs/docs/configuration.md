@@ -155,6 +155,16 @@ long_running:
   no_progress_windows: 2       # pause after this many unproductive stretches in a row
 ```
 
+## Tool selection
+
+```yaml
+tools:
+  deferred_schemas: true   # send specialized argument schemas only on demand
+  shell_first: true        # smaller initial list when permission prompts were explicitly skipped
+```
+
+`tools.shell_first` does **not** authorize commands or switch off approval prompts. It only changes the initial tools shown to the primary agent when permissions have already been skipped. Set it to `false` to keep the regular list in those runs, for example if you have customized `tools.core_tools`. Use [plan mode](./using-chronos-code#plan-mode) for read-only investigation. See [How the agent works](./agent-loop#why-some-tools-appear-later) to understand dispatch calls.
+
 ## Checking its own work
 
 Chronos Code tracks what it should verify (for example, that changed code still builds and passes tests):

@@ -7,18 +7,24 @@ permissions, file freshness, plan mode and audit evidence depend on them. It
 moves secondary schemas behind discovery rather than moving those checks into
 shell instructions. See [the agent loop](docs/agent-loop.md).
 
-| Primary agent, isolated workspace | `0fbe8d6` | Lean defaults |
-|---|---:|---:|
-| Embedded primary prompt, estimated tokens | 667 | 304 |
-| Initial function schemas | 21 | 17 |
-| JSON bytes of the schema list | 14,938 | 12,680 |
+| Primary agent, isolated workspace | `0fbe8d6` | `2a66ed5` | Current |
+|---|---:|---:|---:|
+| Embedded primary prompt, estimated tokens | 667 | 304 | 142 |
+| Initial function schemas (interactive) | 21 | 17 | 8 |
+| JSON bytes of the schema list | 14,938 | 12,680 | 4,664 |
+
+See the [live evaluation](../benchmark/harness/README.md) for graded outcomes
+and latency on two Azure models. Those runs are preapproved in isolated containers:
+`tools.shell_first` projects just shell and two discovery/dispatch definitions;
+it does not change the underlying registry, permission grants or session log.
 
 The prompt measurement excludes pinned policies, skills, history and tool
 schemas. The schema test captures an offline provider request, not billed
 usage. Recheck with:
 
 ```sh
-go test -tags "$(make -s grammar-tags)" ./internal/eval ./internal/orchestrator   -run 'Test(PromptTokenBudget|InteractivePolicyBudget|EmbeddedInteractiveRequest)$' -v
+go test -tags "$(make -s grammar-tags)" ./internal/eval ./internal/orchestrator \
+  -run 'Test(PromptTokenBudget|InteractivePolicyBudget|EmbeddedInteractiveRequest)$' -v
 ```
 
 ### Why keep SQLite sessions?
