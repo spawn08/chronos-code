@@ -230,7 +230,7 @@ func (m *appModel) renderComposer() string {
 		if !m.mouseCapture {
 			copyHint = "drag to copy"
 		}
-		hints = []string{"ctrl+y copy", "ctrl+o tools", "ctrl+/ commands", copyHint}
+		hints = []string{"ctrl+y copy", "ctrl+o tools", copyHint}
 	}
 	text := ""
 	for _, hint := range hints {

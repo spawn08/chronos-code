@@ -80,6 +80,30 @@ func headerLine(width int, agent, dir, branch, sid string) string {
 	return chromeRow(ansi.Truncate(left, room, "…"), right, width)
 }
 
+// Six pixel rows in three terminal lines. Leave the first word in the
+// terminal's own foreground so the lettering works on either background.
+var wordmark = [][2]string{
+	{"▄▀▀▀▀ █   █ █▀▀▀▄ ▄▀▀▀▄ █▄  █ ▄▀▀▀▄ ▄▀▀▀▀", "▄▀▀▀▀ ▄▀▀▀▄ █▀▀▀▄ █▀▀▀▀"},
+	{"█     █▀▀▀█ █▄▄▄▀ █   █ █ ▀▄█ █   █ ▀▀▀▀▄", "█     █   █ █   █ █▀▀▀ "},
+	{"▀▄▄▄▄ █   █ █  ▀▄ ▀▄▄▄▀ █   █ ▀▄▄▄▀ ▄▄▄▄▀", "▀▄▄▄▄ ▀▄▄▄▀ █▄▄▄▀ █▄▄▄▄"},
+}
+
+// Switch the whole mark at once: never wrap or ellipsize individual letters.
+func launchTitle(width, height int) []string {
+	const gap = "   "
+	span := ansi.StringWidth(wordmark[0][0] + gap + wordmark[0][1])
+	if width < span+4 || height < 10 {
+		title := styleLogoAccent.Render(">_") + "  " + styleBold.Render("Chronos Code")
+		return []string{strings.Repeat(" ", max(0, (width-ansi.StringWidth(title))/2)) + title}
+	}
+	indent := strings.Repeat(" ", (width-span)/2)
+	rows := make([]string, len(wordmark))
+	for i, pair := range wordmark {
+		rows[i] = indent + pair[0] + gap + styleLogoAccent.Render(pair[1])
+	}
+	return rows
+}
+
 // The launch view is visual only. It never enters session history, copy,
 // model input or a transcript containing actual work.
 func (m *appModel) startView() string {
@@ -90,8 +114,7 @@ func (m *appModel) startView() string {
 	if w < 24 || h < 4 {
 		return ""
 	}
-	mark := []string{" ╭───────╮ ", "╱    ╷    ╲", "│    └──  │", "╲         ╱", " ╰───────╯ "}
-	title := styleBold.Render("Chronos Code")
+	lines := launchTitle(w, h)
 	action, hint := "@file", "Add a file to your message"
 	if !m.authSignedIn {
 		action, hint = "/login", "Connect a model"
@@ -100,22 +123,23 @@ func (m *appModel) startView() string {
 	if m.orch.PlanMode() {
 		plan, planHint = "/plan off", "Leave plan mode"
 	}
-	lines := []string{title, ""}
-	for _, row := range [][2]string{{action, hint}, {plan, planHint}, {"/session list", "Resume a conversation"}, {"!command", "Run in this workspace"}, {"ctrl+p", "Find a command"}} {
-		lines = append(lines, styleAgentName.Render(row[0])+styleDim.Render(strings.Repeat(" ", 15-len(row[0]))+row[1]))
+	lines = append(lines, "")
+	if len(lines) > 2 {
+		lines = append(lines, "")
 	}
-	top := min(2, max(0, h-len(lines)))
+	shortcuts := [][2]string{{action, hint}, {plan, planHint}, {"/session list", "Resume a conversation"}, {"!command", "Run in this workspace"}, {"ctrl+p", "Find a command"}}
+	const keyWidth = 13
+	const gap = "   "
+	maxHint := 0
+	for _, row := range shortcuts {
+		maxHint = max(maxHint, ansi.StringWidth(row[1]))
+	}
+	indent := strings.Repeat(" ", max(2, (w-keyWidth-len(gap)-maxHint)/2))
+	for _, row := range shortcuts {
+		key := strings.Repeat(" ", keyWidth-ansi.StringWidth(row[0])) + styleAgentName.Render(row[0])
+		lines = append(lines, ansi.Truncate(indent+key+gap+styleDim.Render(row[1]), w-1, "…"))
+	}
 	rows := make([]string, h)
-	for i, line := range lines[:min(h, len(lines))] {
-		prefix := "  "
-		if w >= 64 && h >= len(mark) {
-			glyph := strings.Repeat(" ", 11)
-			if i < len(mark) {
-				glyph = mark[i]
-			}
-			prefix += styleHeader.Render(glyph) + "    "
-		}
-		rows[top+i] = ansi.Truncate(prefix+line, w, "…")
-	}
+	copy(rows[max(0, (h-len(lines))/3):], lines)
 	return strings.Join(rows, "\n")
 }

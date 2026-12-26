@@ -128,3 +128,56 @@ func TestWorkspaceComposerAndMenuLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchWordmarkResizesAsAUnit(t *testing.T) {
+	m := newTestAppModel(t)
+	m.announcedSession = ""
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	for _, size := range [][2]int{{80, 19}, {120, 25}, {64, 18}, {80, 9}, {32, 8}, {80, 19}} {
+		w, h := size[0], size[1]
+		m.viewport.SetWidth(w)
+		m.viewport.SetHeight(h)
+		screen := ansi.Strip(m.startView())
+		if lipgloss.Width(screen) > w || lipgloss.Height(screen) != h || !strings.Contains(screen, "/plan on") {
+			t.Fatalf("launch at %dx%d:\n%s", w, h, screen)
+		}
+		if w >= 80 && h >= 10 {
+			for _, pair := range wordmark {
+				expected := pair[0] + "   " + pair[1]
+				if ansi.StringWidth(expected) != 67 || !strings.Contains(screen, strings.Repeat(" ", (w-67)/2)+expected) {
+					t.Fatalf("uneven or clipped wordmark:\n%s", screen)
+				}
+			}
+		} else if !strings.Contains(screen, ">_  Chronos Code") || strings.Contains(screen, "█") {
+			t.Fatalf("missing compact mark:\n%s", screen)
+		}
+	}
+	if strings.Contains(m.copyTranscriptText(), "█") {
+		t.Fatal("wordmark leaked into copied conversation")
+	}
+}
+
+func TestNoteApprovalReviewsWholeReplacementOnce(t *testing.T) {
+	cache := newApprovalCache()
+	cache.remember("s", "file_write", approvalDecision{allow: true, all: true})
+	if cache.allowed("s", "memory_write") {
+		t.Fatal("session grants must not silently change future sessions")
+	}
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 14})
+	resp := make(chan approvalDecision, 1)
+	m.approval = &pendingApproval{toolName: "memory_write", args: map[string]any{"scope": "project", "revision": 2, "markdown": strings.Repeat("test\n", 9) + "last line"}, resp: resp}
+	m.resizeViewport()
+	if !strings.Contains(m.bottomView, "Replace project memory") || strings.Contains(m.bottomView, "last line") {
+		t.Fatal(m.bottomView)
+	}
+	m.handleApprovalKey(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m.handleApprovalKey(tea.KeyPressMsg{Code: tea.KeyDown})
+	if !strings.Contains(m.bottomView, "last line") {
+		t.Fatal(m.bottomView)
+	}
+	m.handleApprovalKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if d := <-resp; !d.allow || d.always || d.all {
+		t.Fatal(d)
+	}
+}

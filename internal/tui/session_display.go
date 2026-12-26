@@ -39,6 +39,9 @@ func (m *appModel) announceSession() bool {
 	}
 	m.announcedSession = id
 	m.appendSystem(sessionResumeHint(id))
+	if n := len(m.blockSources); n > 0 && m.blockSources[n-1] != nil {
+		m.blockSources[n-1].announcement = true
+	}
 	return true
 }
 

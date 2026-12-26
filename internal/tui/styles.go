@@ -46,6 +46,8 @@ var (
 	styleError      = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorError))
 	styleDim        = newTerminalStyle(lipgloss.NewStyle().Foreground(colorDim))
 
+	// The warm accent is shared with the prompt in docs/assets/logo.svg.
+	styleLogoAccent = newTerminalStyle(lipgloss.NewStyle().Foreground(lipgloss.Color("#EB6C36")))
 	styleHeader     = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorPrimary))
 	styleBold       = newTerminalStyle(lipgloss.NewStyle().Bold(true))
 	styleItalic     = newTerminalStyle(lipgloss.NewStyle().Italic(true))

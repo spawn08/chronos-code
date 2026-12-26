@@ -817,20 +817,28 @@ func summarizeActivityValue(value any) string {
 // leaving assistant prose and code flush left for terminal selection.
 func renderUserTurn(text string, width int) string {
 	text = boundedTextTail(text, maxItemRenderBytes, maxViewportLines)
-	label := styleUserPrefix.Render("❯ you")
-	if !strings.ContainsRune(text, '\n') && (width <= 0 || ansi.StringWidth(label)+2+ansi.StringWidth(text) <= width) {
-		return label + "  " + text
+	if width < 5 {
+		return wrapText(text, width)
 	}
-	return truncateToWidth(label, width) + "\n" + indentLines(wrapText(text, max(1, width-2)), styleUserPrefix.Render("│ "))
+	// Match the composer's inset. A gutter carries the turn boundary across
+	// wrapped lines without printing a role header above every message.
+	body := wrapText(ansi.Strip(text), width-4)
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		marker := "│"
+		if i == 0 {
+			marker = "❯"
+		}
+		lines[i] = " " + styleLogoAccent.Render(marker) + " " + styleBold.Render(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
-// RenderTurnHeader keeps conversation turns lighter than the composer.
-func RenderTurnHeader(icon, name string, nameStyle terminalStyle, width int) string {
-	label := nameStyle.Render(icon + " " + name)
-	if width <= 0 {
-		return label
+func assistantHeader(name string, width int) string {
+	if name == "chronos-code" || name == "" {
+		return ""
 	}
-	return ansi.Truncate(label, width, "…")
+	return ansi.Truncate(styleAgentName.Render("  ↳ "+chromeText(name)), width, "…") + "\n"
 }
 
 // RenderFileWriteDiff renders a file_write tool call as a compact diff:

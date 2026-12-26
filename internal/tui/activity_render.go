@@ -102,7 +102,40 @@ func (m *appModel) renderActivityRun(run []turnItem) string {
 	var b strings.Builder
 	width := m.viewport.Width()
 	label := styleTool.Render("  ▸ ") + styleBold.Render(fmt.Sprintf("%d tool calls", len(run)))
-	for _, hint := range []string{"ctrl+o expand", "/inspect", "/diff"} {
+	// Show what the batch did, not three repeated help commands. Keep the
+	// original count and all individual rows available in expanded view.
+	counts := map[string]int{}
+	for _, item := range run {
+		switch item.toolName {
+		case "file_read", "file_list":
+			counts["read"]++
+		case "file_grep", "file_glob", "codebase_search":
+			counts["search"]++
+		case "file_write", "file_edit", "apply_patch":
+			counts["edit"]++
+		case "shell", "shell_auto":
+			counts["command"]++
+		}
+	}
+	var details []string
+	for _, name := range []string{"read", "search", "edit", "command"} {
+		n := counts[name]
+		if n == 0 {
+			continue
+		}
+		if n > 1 {
+			if name == "search" {
+				name += "es"
+			} else {
+				name += "s"
+			}
+		}
+		details = append(details, fmt.Sprintf("%d %s", n, name))
+	}
+	if summary := strings.Join(details, ", "); summary != "" && ansi.StringWidth(label)+len(summary)+20 <= width {
+		label += styleDim.Render(" · " + summary)
+	}
+	for _, hint := range []string{"ctrl+o expand", "/inspect"} {
 		if width > 0 && ansi.StringWidth(label)+3+len(hint) > width {
 			break
 		}

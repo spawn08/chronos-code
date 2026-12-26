@@ -59,10 +59,11 @@ const (
 // pendingApproval mirrors an in-flight approvalRequestMsg while the modal is
 // shown; resolved by handleApprovalKey.
 type pendingApproval struct {
-	toolName string
-	args     map[string]any
-	resp     chan approvalDecision
-	question *questionDialog
+	noteOffset int
+	toolName   string
+	args       map[string]any
+	resp       chan approvalDecision
+	question   *questionDialog
 }
 
 // streamStartedMsg, streamDeltaMsg and streamDoneMsg drive the streaming
@@ -167,14 +168,15 @@ const (
 // Raw source is retained separately from the width-dependent block cache.
 // Both caches are bounded; the latest complete assistant text also serves copy.
 type transcriptSource struct {
-	system      string
-	user        string
-	items       []turnItem
-	name        string
-	err         error
-	interrupted bool
-	bytes       int
-	width       int
+	announcement bool
+	system       string
+	user         string
+	items        []turnItem
+	name         string
+	err          error
+	interrupted  bool
+	bytes        int
+	width        int
 }
 
 // chatDoneMsg carries the result of a non-streaming orch.Chat call.
@@ -541,7 +543,7 @@ func newComposer() textarea.Model {
 	ta := textarea.New()
 	ta.Placeholder = "Message chronos-code…"
 	styles := ta.Styles()
-	styles.Focused.Prompt = styleUserPrefix.Style
+	styles.Focused.Prompt = styleLogoAccent.Style.Bold(true)
 	styles.Focused.Placeholder = styleDim.Style
 	styles.Focused.CursorLine = lipgloss.NewStyle()
 	ta.SetStyles(styles)
@@ -1305,6 +1307,19 @@ func (m *appModel) handleApprovalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	a := m.approval
 	if a.question != nil {
 		return m.handleQuestionKey(msg)
+	}
+	if a.toolName == "memory_write" {
+		switch msg.String() {
+		case "up", "pgup":
+			a.noteOffset = max(0, a.noteOffset-m.approvalDetailBudget())
+		case "down", "pgdown":
+			a.noteOffset += m.approvalDetailBudget()
+		case "y", "n", "esc":
+			a.resp <- approvalDecision{allow: msg.String() == "y"}
+			m.approval = nil
+		}
+		m.resizeViewport()
+		return m, nil
 	}
 	if a.toolName == directoryAccessToolName {
 		switch msg.String() {
@@ -2656,6 +2671,26 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 		}
 		m.appendSystem(sessionResumeHint(m.orch.CurrentSessionID()) + "\n/session list opens searchable sessions; /resume continues the latest.")
 	case "/memory":
+		if arg != "legacy" && m.orch.ManagedNotesEnabled() {
+			notes, err := m.orch.CurrentNotes(m.ctx)
+			if err != nil {
+				m.appendError(err)
+				break
+			}
+			var b strings.Builder
+			for _, n := range notes {
+				fmt.Fprintf(&b, "%s  ·  revision %d\n", strings.ToUpper(string(n.Scope)), n.Revision)
+				if n.Markdown == "" {
+					b.WriteString("No saved notes.")
+				} else {
+					b.WriteString(n.Markdown)
+				}
+				b.WriteString("\n\n")
+			}
+			b.WriteString("Ask the agent to remember, update or remove a note. /memory legacy lists older records.")
+			m.openInspection("Saved memory", b.String())
+			return m, nil
+		}
 		store := m.orch.MemoryStore()
 		if store == nil {
 			m.appendSystem("memory is disabled")
@@ -3409,7 +3444,7 @@ func (m *appModel) refreshPrompt() {
 	if m.width > 0 {
 		m.input.SetWidth(max(1, m.width-inputBoxPaddingWidth))
 	}
-	hint := "Ask chronos-code, @attach a file, or type /"
+	hint := "Ask chronos-code to build or explain something…"
 	if !m.signedIn() {
 		hint = "Sign in with /login or ctrl+l"
 		if m.input.Width() < ansi.StringWidth(hint) {
@@ -3739,7 +3774,7 @@ func (m *appModel) renderTranscript() string {
 			body += "\n\n" + renderSteeringNote("you · waiting for the current step", boundedTextTail(text, maxItemRenderBytes, maxViewportLines), m.viewport.Width())
 		}
 	}
-	active := RenderTurnHeader("✦", m.displayAgentName(), styleAgentName, m.viewport.Width()) + "\n" + body
+	active := assistantHeader(m.displayAgentName(), m.viewport.Width()) + body
 	if finalized == "" {
 		return boundedTextTail(active, maxRenderBytes, maxViewportLines)
 	}
@@ -3755,7 +3790,13 @@ func (m *appModel) renderFinalizedTranscript() string {
 	for i := len(m.blocks) - 1; i >= 0 && remaining > 0 && lines < maxViewportLines; i-- {
 		block := m.blocks[i]
 		if i < len(m.blockSources) {
-			if source := m.blockSources[i]; source != nil && source.width != m.viewport.Width() {
+			// The session footer and /session expose the resume command; leave
+			// announcements out of the conversation once there is work to show.
+			source := m.blockSources[i]
+			if len(m.blocks) > 1 && source != nil && source.announcement {
+				continue
+			}
+			if source != nil && source.width != m.viewport.Width() {
 				if source.system != "" {
 					block = wrapText(styleDim.Render(source.system), m.viewport.Width())
 				} else if source.user != "" {
@@ -3842,9 +3883,8 @@ func (m *appModel) buildAssistantBlock(items []turnItem, interrupted bool, err e
 
 func (m *appModel) buildAssistantBlockNamed(items []turnItem, interrupted bool, err error, name string) string {
 	var b strings.Builder
-	b.WriteString(RenderTurnHeader("✦", name, styleAgentName, m.viewport.Width()))
+	b.WriteString(assistantHeader(name, m.viewport.Width()))
 	if err != nil {
-		b.WriteByte('\n')
 		if len(items) > 0 {
 			b.WriteString(m.renderItemList(items))
 			b.WriteString("\n\n")
@@ -3856,7 +3896,6 @@ func (m *appModel) buildAssistantBlockNamed(items []turnItem, interrupted bool, 
 		b.WriteString(wrapText(styleError.Render(message), m.viewport.Width()))
 		return b.String()
 	}
-	b.WriteString("\n")
 	if interrupted && !turnHasText(items) {
 		b.WriteString(styleDim.Render("interrupted"))
 		return b.String()
@@ -4142,6 +4181,9 @@ func (m *appModel) displayAgentName() string {
 func (m *appModel) renderApprovalModal() string {
 	if m.approval.question != nil {
 		return m.renderQuestionModal()
+	}
+	if m.approval.toolName == "memory_write" {
+		return m.noteApproval()
 	}
 	if m.approval.toolName == orchestrator.ExitPlanModeToolName {
 		return m.renderPlanApprovalModal()

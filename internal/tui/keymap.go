@@ -97,7 +97,7 @@ Commands:
   /learn accept <id> Apply a pending suggestion (next start)
   /learn reject <id> Discard a pending suggestion
   /sandbox           Show OS sandbox helper status
-  /memory            List remembered project/user/feedback notes
+  /memory            View user and project notes; legacy for older records
   /skills            List discovered skills and winning sources
   /mcp               List discovered MCP servers and connection status
   /mcp connect <name>

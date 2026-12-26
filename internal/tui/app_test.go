@@ -1217,14 +1217,14 @@ func TestDefaultChromeDoesNotExposeInternalAgentOrModel(t *testing.T) {
 	}
 }
 
-func TestPrimaryAssistantTurnUsesProductName(t *testing.T) {
+func TestPrimaryAssistantUsesPlainTranscriptAndNamedExport(t *testing.T) {
 	m := newTestAppModel(t)
 	m.appendTurnText("answer")
 	m.followOutput = true
 	m.finalizeTurn(nil)
 
 	transcript := strings.Join(m.blocks, "\n")
-	if strings.Contains(transcript, "coder") || !strings.Contains(transcript, "chronos-code") {
+	if transcript != "answer" || !strings.Contains(m.copyTranscriptText(), "chronos-code") {
 		t.Errorf("primary assistant transcript label = %q", transcript)
 	}
 }
