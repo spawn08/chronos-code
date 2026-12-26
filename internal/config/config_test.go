@@ -756,3 +756,16 @@ func TestLoadDropsUnknownSubAgentsWithWarning(t *testing.T) {
 		})
 	}
 }
+
+func TestEmbeddedInteractiveCostDefaults(t *testing.T) {
+	cfg, err := loadEmbeddedDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Router.Enabled || cfg.Router.LLMFallback {
+		t.Fatal("default routing should be local without a classifier round trip")
+	}
+	if cfg.Defaults == nil || cfg.Defaults.Model.PromptCacheTTL != "" || cfg.Defaults.Model.PromptCacheTailTTL != "" {
+		t.Fatal("interactive sessions should not opt in to premium cache writes")
+	}
+}

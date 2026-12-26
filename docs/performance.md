@@ -144,7 +144,8 @@ cache creation **and** reads on representative sessions before changing these.
 - `budget.ModelPrice.costWithCache` applies per-model rates and long-context
   tiers to the full prompt window. Actual cost is rounded to microdollars;
   the TUI renders four decimal places.
-- Pre-call reservations conservatively assume full-price input. After the
+- Pre-call reservations allow for cold cache writes at the highest configured
+  input or write rate. After the
   response, reconciliation replaces the reservation with cache-aware spend.
   The TUI displays reconciled spend, not the outstanding reservation.
 
@@ -174,4 +175,5 @@ Use `/usage` for the cache read/write breakdown.
 Thus the display is a **cache-aware estimate of recorded calls**, not a complete
 provider invoice. Full accounting requires a shared provider-level usage recorder
 for main-agent and helper calls, with persisted call IDs, retry/error usage, and
-session restoration. The performance changes above do not alter billing math.
+session restoration. Task and stream totals use individual provider rounds,
+including delegated calls. An SDK turn summary is not a second billable event.
