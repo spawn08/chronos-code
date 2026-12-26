@@ -106,3 +106,24 @@ func TestPromptTokenBudget(t *testing.T) {
 		t.Log("To fix: shorten the system_prompt in the agent's YAML under internal/defaults/agents/")
 	}
 }
+
+// The shared standing policy travels alongside the primary agent on every
+// request. A per-agent ceiling alone misses growth in that second prompt.
+func TestInteractivePolicyBudget(t *testing.T) {
+	counter := model.NewTokenCounter("claude-sonnet-4-6")
+	total := 0
+	for _, path := range []string{"agents/chronos-code.yaml", "context-engineering.yaml"} {
+		data, err := defaults.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var policy agentYAML
+		if err := yaml.Unmarshal(data, &policy); err != nil || policy.SystemPrompt == "" {
+			t.Fatalf("missing policy in %s: %v", path, err)
+		}
+		total += counter.CountString(policy.SystemPrompt)
+	}
+	if total > 1200 {
+		t.Errorf("combined interactive policy = %d estimated tokens; budget 1200", total)
+	}
+}
