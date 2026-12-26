@@ -374,6 +374,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		orch.toolSupervisor = &toolSupervisor{runs: map[string]*supervisedTool{}, active: map[string]string{}, gate: make(chan struct{}, cfg.Tools.MaxBackgroundTools), yield: time.Duration(cfg.Tools.YieldMilliseconds) * time.Millisecond, store: store}
 	}
 	installWorkspaceShells(agents, root, time.Duration(policy.MaxExecSeconds)*time.Second, policy, orch.backgroundShells)
+	setupWebSearch(cfg.WebSearch, agents, nil)
 	if cfg.Server.DeliveryHTTP.RequestURL != "" || cfg.Server.DeliveryHTTP.ObservationURL != "" {
 		observedHTTP, err := newDeliveryHTTPTool(cfg.Server.DeliveryHTTP)
 		if err != nil {

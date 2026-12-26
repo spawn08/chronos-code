@@ -122,6 +122,10 @@ ledger:
 claims:
   enabled: false
 
+# Opt in with "brave" and BRAVE_SEARCH_API_KEY in the environment.
+web_search:
+  provider: ""
+
 # models.dev catalog: supplies model prices, context windows, and /model
 # picker entries. Cached at ~/.chronos-code/cache/models.json and refreshed in
 # the background (never blocking startup) when older than 24h;

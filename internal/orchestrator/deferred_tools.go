@@ -252,6 +252,8 @@ func toolNamespace(name string) string {
 		return "subagent"
 	}
 	switch name {
+	case "web_search":
+		return "web"
 	case "codebase_search", "codebase_context", "resolve_symbol", "graph_query", "find_callers", "find_implementations", "impact_analysis", "test_map", "codebase_map", "multi_resolution_view":
 		return "graph"
 	}

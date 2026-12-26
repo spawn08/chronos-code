@@ -56,6 +56,7 @@ type Config struct {
 	Session      SessionConfig               `yaml:"session,omitempty"`
 	MCP          MCPConfig                   `yaml:"mcp,omitempty"`
 	Workspace    WorkspaceConfig             `yaml:"workspace,omitempty"`
+	WebSearch    WebSearchConfig             `yaml:"web_search,omitempty"`
 	Tools        ToolsConfig                 `yaml:"tools,omitempty"`
 	Learning     LearningConfig              `yaml:"learning,omitempty"`
 	Verification VerificationConfig          `yaml:"verification,omitempty"`
@@ -482,6 +483,28 @@ func (c IndexerConfig) PrefetchTokensOrDefault() int {
 		return DefaultPrefetchTokens
 	}
 	return max(0, *c.PrefetchTokens)
+}
+
+// WebSearchConfig selects a fixed provider. Credentials are environment-only.
+type WebSearchConfig struct {
+	Provider string `yaml:"provider,omitempty"`
+}
+
+func (c *WebSearchConfig) UnmarshalYAML(node *yaml.Node) error {
+	var options map[string]string
+	if err := node.Decode(&options); err != nil {
+		return fmt.Errorf("web_search: expected a provider mapping")
+	}
+	for key := range options {
+		if key != "provider" {
+			return fmt.Errorf("web_search: only provider is supported")
+		}
+	}
+	if provider := options["provider"]; provider != "" && provider != "brave" {
+		return fmt.Errorf("web_search.provider must be brave or empty")
+	}
+	c.Provider = options["provider"]
+	return nil
 }
 
 // ToolsConfig controls cross-cutting tool behavior.
@@ -1076,6 +1099,7 @@ func mergeConfig(base, overlay *Config, source string) {
 	mergeTypedSection(&base.Memory, overlay.Memory, overlay.set, "memory")
 	mergeTypedSection(&base.Session, overlay.Session, overlay.set, "session")
 	mergeTypedSection(&base.Workspace, overlay.Workspace, overlay.set, "workspace")
+	mergeTypedSection(&base.WebSearch, overlay.WebSearch, overlay.set, "web_search")
 	mergeTypedSection(&base.Tools, overlay.Tools, overlay.set, "tools")
 	mergeTypedSection(&base.Learning, overlay.Learning, overlay.set, "learning")
 	mergeTypedSection(&base.Verification, overlay.Verification, overlay.set, "verification")
