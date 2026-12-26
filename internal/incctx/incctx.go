@@ -77,23 +77,18 @@ func Wrap(a *agent.Agent, root string) {
 		return
 	}
 	def.ParallelSafe = true
-	def.Description += " Pass start_line/end_line (positive, 1-indexed, inclusive) for source ranges. Reads are bounded to 256 KiB output, 64 KiB per line and 8 MiB scanned; truncated results include a continuation line."
+	// Some Responses providers populate every declared property, even if
+	// optional. Publish one range convention. Keep the old aliases in the
+	// handler for replay, direct callers and negative offsets.
+	def.Description = "Read fresh source. Lines are 1-based inclusive. Large Go files may return an outline; specify a range for source. Truncated reads include a continuation line."
 	props := toolProperties(def)
-	props["start_line"] = map[string]any{
-		"type":        "integer",
-		"minimum":     1,
-		"description": "First line to return, 1-indexed inclusive. Omit to start from the beginning of the file.",
+	for _, name := range []string{"offset", "limit", "force"} {
+		delete(props, name)
 	}
-	props["end_line"] = map[string]any{
-		"type":        "integer",
-		"minimum":     1,
-		"description": "Last line to return, 1-indexed inclusive. Omit to read to the end of the file.",
+	for _, name := range []string{"start_line", "end_line"} {
+		props[name] = map[string]any{"type": "integer", "minimum": 1}
 	}
-	props["offset"] = map[string]any{"type": "integer", "description": "First line, 1-indexed; a negative offset selects lines from the end. Use with limit instead of start_line/end_line."}
-	props["limit"] = map[string]any{"type": "integer", "minimum": 1, "description": "Maximum lines with offset; defaults to 200 when offset is provided."}
-
-	props["force"] = map[string]any{"type": "boolean", "description": "Re-read fresh source (the default); resource bounds still apply."}
-	props["outline_only"] = map[string]any{"type": "boolean", "description": "Request a Go declaration outline; false requests source. Explicit line ranges take precedence. Outlines are limited to 1 MiB input."}
+	props["outline_only"] = map[string]any{"type": "boolean", "description": "Go declarations instead of source; explicit ranges take precedence."}
 
 	def.Handler = func(ctx context.Context, args map[string]any) (any, error) {
 		if err := ctx.Err(); err != nil {

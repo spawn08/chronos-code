@@ -498,9 +498,12 @@ func TestWrapDeclaresLineRangeParameters(t *testing.T) {
 	if _, ok := props["end_line"]; !ok {
 		t.Error("expected end_line to be declared in Parameters")
 	}
-	for _, key := range []string{"force", "outline_only"} {
-		if props[key].(map[string]any)["type"] != "boolean" {
-			t.Errorf("expected boolean schema for %s", key)
+	if props["outline_only"].(map[string]any)["type"] != "boolean" {
+		t.Error("expected boolean schema for outline_only")
+	}
+	for _, key := range []string{"force", "offset", "limit"} {
+		if _, exposed := props[key]; exposed {
+			t.Errorf("compatibility argument %s exposed alongside line ranges", key)
 		}
 	}
 }
