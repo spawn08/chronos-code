@@ -321,8 +321,9 @@ func (r *runtimeMemory) observeStream(ctx context.Context, input <-chan *model.C
 		if r != nil {
 			defer r.workers.Done()
 		}
-		defer cancel()
+		// Closing the output signals completion to consumers. Cancel upstream first.
 		defer close(out)
+		defer cancel()
 		var outcome strings.Builder
 		var executionErr error
 		defer func() { r.recordEpisode(ctx, request, outcome.String(), executionErr) }()
