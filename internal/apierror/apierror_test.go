@@ -268,3 +268,13 @@ func TestExtractErrorMessageKeepsEscapedQuotes(t *testing.T) {
 		t.Fatalf("plain body message = %q, want empty", got)
 	}
 }
+
+func TestHTMLDenialIsNotAnErrorMessage(t *testing.T) {
+	const page = "<!DOCTYPE html><html><title>Access Restricted</title><body>internal reference 413 overloaded</body></html>"
+	for _, err := range []error{&model.APIError{StatusCode: 403, Body: page}, fmt.Errorf("upstream 403: %s", page)} {
+		c := Classify(err)
+		if c.Category != CategoryAuth || c.Retryable || strings.Contains(c.Message, "internal reference") || strings.Contains(c.Message, "<") || !strings.Contains(c.Message, "403") {
+			t.Fatalf("classification: %+v", c)
+		}
+	}
+}

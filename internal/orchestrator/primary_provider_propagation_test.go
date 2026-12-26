@@ -31,7 +31,7 @@ func TestApplyPrimaryProvider_AzurePrimaryFromYAML(t *testing.T) {
 		{ID: "explainer", Model: agent.ModelConfig{Provider: "claude", Model: "claude-haiku-4-5"}},
 	}
 
-	applyPrimaryProviderToUncredentialedAgents(cfg)
+	applyPrimaryModelDefaults(cfg)
 
 	for _, id := range []string{"researcher", "explainer"} {
 		if got := agentByID(t, cfg, id).Model; got != primary {
@@ -59,7 +59,7 @@ func TestApplyPrimaryProvider_AfterOverride(t *testing.T) {
 		}
 	}
 
-	applyPrimaryProviderToUncredentialedAgents(cfg)
+	applyPrimaryModelDefaults(cfg)
 
 	if got := agentByID(t, cfg, "researcher").Model; got.Provider != "openai" || got.Model != "gpt-4o" || got.APIKey != "oai-key" {
 		t.Errorf("researcher model = %+v, want primary openai/gpt-4o with its key", got)
@@ -76,7 +76,7 @@ func TestApplyPrimaryProvider_LeavesWorkingAgentsAlone(t *testing.T) {
 	}
 	before := append([]agent.AgentConfig(nil), cfg.Agents...)
 
-	applyPrimaryProviderToUncredentialedAgents(cfg)
+	applyPrimaryModelDefaults(cfg)
 
 	for i := range before {
 		if cfg.Agents[i].Model != before[i].Model {
@@ -92,7 +92,7 @@ func TestApplyPrimaryProvider_NoopWhenPrimaryUncredentialed(t *testing.T) {
 		{ID: "researcher", Model: agent.ModelConfig{Provider: "anthropic", Model: "claude-haiku-4-5"}},
 	}
 
-	applyPrimaryProviderToUncredentialedAgents(cfg)
+	applyPrimaryModelDefaults(cfg)
 
 	if got := agentByID(t, cfg, "researcher").Model.Provider; got != "anthropic" {
 		t.Errorf("researcher provider = %q, want anthropic untouched", got)
@@ -109,7 +109,7 @@ func TestApplyPrimaryProvider_BedrockPrimaryWithoutKey(t *testing.T) {
 		{ID: "researcher", Model: agent.ModelConfig{Provider: "anthropic", Model: "claude-haiku-5-5"}},
 	}
 
-	applyPrimaryProviderToUncredentialedAgents(cfg)
+	applyPrimaryModelDefaults(cfg)
 
 	if got := agentByID(t, cfg, "researcher").Model; got != primary {
 		t.Errorf("researcher model = %+v, want the Bedrock primary %+v", got, primary)

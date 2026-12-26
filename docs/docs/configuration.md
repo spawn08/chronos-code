@@ -63,7 +63,9 @@ model:
 Put the file in `~/.chronos-code/agents/` instead to apply it to all your projects.
 
 :::note Using a provider other than Anthropic
-The specialists keep their Anthropic models unless you change them. If you only have credentials for another provider, update the `model:` block in each agent file you use. Otherwise delegated work to that specialist will fail to authenticate.
+When you select a primary model, `@agent`, `/agent`, and delegated tasks use that same connection. You don't need to edit every specialist file. A specialist with an explicit model in your YAML keeps its own selection. Run `/agents` to check each role's provider and model.
+
+For Azure OpenAI, use `/login` and select Azure. Enter the **deployment name**, not the base model name. If you skipped it, use `/model azure <deployment>` after login. The saved deployment is restored on restart even if another provider is signed in. Explicit CLI options, `CHRONOS_CODE_PROVIDER` / `CHRONOS_CODE_MODEL`, and a primary YAML model take precedence. `AZURE_OPENAI_DEPLOYMENT` overrides the saved deployment.
 :::
 
 `defaults.model` in `config.yaml` only applies to agents that don't set a model of their own, such as custom agents you write without a `model:` block.

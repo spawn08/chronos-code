@@ -2533,7 +2533,8 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 			if ok {
 				name = a.Name
 			}
-			fmt.Fprintf(&b, "%s%s%s — %s\n", marker, id, role, name)
+			provider, modelID, _ := m.orch.AgentModelInfo(id)
+			fmt.Fprintf(&b, "%s%s%s — %s · %s/%s\n", marker, id, role, name, provider, modelID)
 		}
 		m.appendSystem(strings.TrimRight(b.String(), "\n"))
 	case "/agent":
@@ -2990,8 +2991,9 @@ func (m *appModel) handleModelCommand(arg string) {
 	var provider, modelID string
 	switch len(parts) {
 	case 1:
+		activeProvider, _ := m.orch.ActiveModelInfo()
 		info, ok := modelinfo.LookupByModel(parts[0])
-		if ok {
+		if ok && activeProvider != "azure" {
 			provider, modelID = info.Provider, parts[0]
 		} else {
 			provider, _ = m.orch.ActiveModelInfo()
@@ -3012,7 +3014,13 @@ func (m *appModel) handleModelCommand(arg string) {
 		m.appendError(err)
 		return
 	}
+	m.refreshPrompt()
 	m.appendSystem(fmt.Sprintf("switched to %s / %s", provider, modelID))
+	if auth.CanonicalProvider(provider) == "azure" {
+		if err := m.orch.RememberAzureDeployment(modelID); err != nil {
+			m.appendError(fmt.Errorf("deployment switched for this session but could not be saved: %w", err))
+		}
+	}
 }
 
 func (m *appModel) handleThinkCommand(arg string) {
@@ -3530,7 +3538,13 @@ func (m *appModel) appendSystem(s string) {
 }
 
 func (m *appModel) appendError(err error) {
-	m.appendBlock(wrapText(styleError.Render(classifyErrorMessage(err)), m.viewport.Width()))
+	message := classifyErrorMessage(err)
+	if m.orch != nil && classifyStatusMessage(err) == apierror.CategoryAuth.String() {
+		if p, id := m.orch.EffectiveModelInfo(); p != "" {
+			message = fmt.Sprintf("%s/%s: %s", p, id, message)
+		}
+	}
+	m.appendBlock(wrapText(styleError.Render(message), m.viewport.Width()))
 }
 
 // classifyErrorMessage returns a user-friendly error message. If the error is

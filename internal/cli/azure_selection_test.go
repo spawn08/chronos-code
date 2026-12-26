@@ -2,9 +2,12 @@ package cli
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spawn08/chronos-code/internal/auth"
 	"github.com/spawn08/chronos-code/internal/config"
 	"github.com/spawn08/chronos/sdk/agent"
 )
@@ -196,5 +199,61 @@ func TestCredentialProviderAzureEnvironment(t *testing.T) {
 	}
 	if got := credentialProvider(cfg, anthropic, func(p string) bool { return p == "anthropic" }); got != "" {
 		t.Fatalf("anthropic authorized: credentialProvider() = %q, want empty", got)
+	}
+}
+
+type restartKeyring map[string]string
+
+func (r restartKeyring) Get(service, user string) (string, error) {
+	v, ok := r[service+user]
+	if !ok {
+		return "", auth.ErrNotFound
+	}
+	return v, nil
+}
+func (r restartKeyring) Set(service, user, value string) error { r[service+user] = value; return nil }
+func (r restartKeyring) Delete(service, user string) error     { delete(r, service+user); return nil }
+
+func TestAzureDeploymentRestoredOnRestart(t *testing.T) {
+	isolateProviderEnv(t)
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("ANTHROPIC_API_KEY", "unrelated")
+	t.Setenv("OPENAI_API_KEY", "unrelated")
+	ring := restartKeyring{}
+	index := filepath.Join(root, "providers.json")
+	settings := auth.AzureSettings{Endpoint: "https://test.openai.azure.com", APIVersion: "preview", Deployment: "team-prod"}
+	if err := auth.LoginAzure(auth.NewStoreWithBackend(ring, index), "fixture", settings); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "pinned.yaml")
+	if err := os.WriteFile(path, []byte("agents:\n  - id: chronos-code\n    name: Primary\n    model: {provider: openai, model: explicit}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                 string
+		args                 []string
+		env, provider, model string
+	}{
+		{"saved", nil, "", "azure", "team-prod"},
+		{"env", nil, "another-deployment", "azure", "another-deployment"},
+		{"flag", []string{"--provider", "anthropic", "--model", "override"}, "", "anthropic", "override"},
+		{"yaml", []string{"--config", path}, "", "openai", "explicit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AZURE_OPENAI_DEPLOYMENT", tc.env)
+			resetGlobalFlags(t, append([]string{"chronos-code"}, tc.args...))
+			if err := stripGlobalFlags(); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfigWithStore(auth.NewStoreWithBackend(ring, index))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, got, source, _ := cfg.PrimaryAgentModel()
+			if got.Provider != tc.provider || got.Model != tc.model || tc.provider == "azure" && got.Deployment != tc.model {
+				t.Fatalf("got %s/%s via %s, want %s/%s", got.Provider, got.Model, source, tc.provider, tc.model)
+			}
+		})
 	}
 }
