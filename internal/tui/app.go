@@ -383,6 +383,7 @@ type appModel struct {
 	turnModelCalls      int
 	turnSubagents       int
 	lastModelCalls      int
+	lastToolCalls       int
 	lastSubagents       int
 	lastChunk           string
 	lastAssistantText   string
@@ -408,6 +409,7 @@ type appModel struct {
 	lastContextReport *orchestrator.ContextReport
 	lastMemoryIntent  *memory.IntentResult
 	turnCostStart     budget.SessionCost
+	turnStatsStart    orchestrator.CacheStats
 	lastTurnCost      budget.SessionCost
 	sending           bool
 	busyStarted       time.Time
@@ -1429,6 +1431,7 @@ func (m *appModel) beginTurn(displayLine, line, explicitSkill string) (tea.Model
 	turnID := m.turnID
 	turnCtx := m.turnCtx
 	m.turnCostStart = m.orch.SessionCost()
+	m.turnStatsStart = m.orch.SessionCacheStats(m.ctx)
 	m.activeAgentText.Reset()
 	m.activeTurnItems = nil
 	m.activityDetailBytes = 0
@@ -1522,6 +1525,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	m.turnCtx, m.turnCancel = context.WithCancel(m.ctx)
 	m.turnInterrupted = false
 	m.turnCostStart = m.orch.SessionCost()
+	m.turnStatsStart = m.orch.SessionCacheStats(m.ctx)
 	m.activeAgentText.Reset()
 	m.activeTurnItems = nil
 	m.activityDetailBytes = 0
@@ -1529,6 +1533,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	m.activityArgs = map[string]any{"direct-subagent": activitySummaryArgs(args)}
 	m.pendingToolCalls = 1
 	m.pendingSubagents = 1
+	m.turnModelCalls = 0
 	m.turnSubagents = 1
 	m.appendTurnActivity(RenderToolActivity("", "subagent:"+name, args, false, nil))
 	m.setLastToolMetadata("spawn_subagent", "direct-subagent", inspectionValue(args))
@@ -3199,17 +3204,36 @@ func (m *appModel) handleLearnCommand(arg string) {
 	}
 }
 
+func usageBreakdown(label string, cost budget.SessionCost, models, tools int) string {
+	uncached := cost.InputTokens + cost.CacheCreationTokens
+	total := uncached + cost.CacheReadTokens
+	reuse := "n/a"
+	if total > 0 {
+		reuse = fmt.Sprintf("%d%%", cost.CacheReadTokens*100/total)
+	}
+	return fmt.Sprintf("%s: total input %d │ output %d │ cost %s\n"+
+		"  uncached %d (incl. %d cache-write tokens) │ cached %d │ reuse %s\n"+
+		"  %s │ %s",
+		label, total, cost.OutputTokens, formatCost(cost.SpentMicrodollars, cost.UnpricedCalls),
+		uncached, cost.CacheCreationTokens, cost.CacheReadTokens, reuse, pluralize(models, "model call", "model calls"), pluralize(tools, "tool call", "tool calls"))
+}
+
 func (m *appModel) usageSummary() string {
-	input, output, cacheRead, cacheWrite := m.turnUsageCounts()
+	turn := m.lastTurnCost
+	turn.InputTokens, turn.OutputTokens, turn.CacheReadTokens, turn.CacheCreationTokens = m.turnUsageCounts()
 	session := m.orch.SessionCost()
+	stats := m.orch.SessionCacheStats(m.ctx)
 	contextTokens := int64(m.lastKnownUsage.WindowTokens())
 	if contextTokens == 0 {
-		contextTokens = input + cacheRead + cacheWrite + output
+		contextTokens = turn.InputTokens + turn.CacheReadTokens + turn.CacheCreationTokens + turn.OutputTokens
 	}
-	summary := fmt.Sprintf("last turn: input %d │ cache read %d │ cache write %d │ output %d │ context %d │ cache hit %s │ cost %s\nexecution: %d model calls │ %d subagents\nsession: input %d │ cache read %d │ cache write %d │ output %d │ cache hit %s │ cost %s",
-		input, cacheRead, cacheWrite, output, contextTokens, cacheHitRate(input, cacheRead, cacheWrite), formatCost(m.lastTurnCost.SpentMicrodollars, m.lastTurnCost.UnpricedCalls), m.lastModelCalls, m.lastSubagents,
-		session.InputTokens, session.CacheReadTokens, session.CacheCreationTokens, session.OutputTokens, cacheHitRate(session.InputTokens, session.CacheReadTokens, session.CacheCreationTokens),
-		formatCost(session.SpentMicrodollars, session.UnpricedCalls))
+	summary := fmt.Sprintf("%s │ %d subagents │ context %d\n%s\n"+
+		"Session prompt prefix: locally observed changes, not provider evictions\n"+
+		"  tool schemas %d │ system prompt %d │ project instructions %d\n"+
+		"  other %d │ compactions %d",
+		usageBreakdown("Last turn", turn, m.lastModelCalls, m.lastToolCalls), m.lastSubagents, contextTokens,
+		usageBreakdown("Session", session, stats.ModelCalls, stats.ToolCalls),
+		stats.ToolSchemas, stats.SystemPrompt, stats.ProjectInstructions, stats.Other, stats.Compactions)
 	if session.UnpricedCalls > 0 {
 		summary += fmt.Sprintf("\nunpriced: %d model calls this session have no price entry; add the model to .chronos-code/pricing.yaml", session.UnpricedCalls)
 	}
@@ -3246,18 +3270,6 @@ func (m *appModel) turnUsageCounts() (input, output, cacheRead, cacheWrite int64
 		cacheWrite = int64(m.lastKnownUsage.CacheCreationTokens)
 	}
 	return input, output, cacheRead, cacheWrite
-}
-
-// cacheHitRate is the share of prompt tokens served from the provider's
-// prompt cache (billed at a fraction of input); cache writes cost more than
-// plain input, so a low rate with many writes means the prompt prefix keeps
-// changing.
-func cacheHitRate(input, cacheRead, cacheWrite int64) string {
-	total := input + cacheRead + cacheWrite
-	if total <= 0 {
-		return "n/a"
-	}
-	return fmt.Sprintf("%d%%", cacheRead*100/total)
 }
 
 // formatCost renders spend from the calls that actually ran. Unpriced calls
@@ -3619,7 +3631,9 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 		UnpricedCalls:       cost.UnpricedCalls - m.turnCostStart.UnpricedCalls,
 	}
 	m.lastTurnCost = turnCost
-	m.lastModelCalls = m.turnModelCalls
+	stats := m.orch.SessionCacheStats(m.ctx)
+	m.lastModelCalls = max(m.turnModelCalls, stats.ModelCalls-m.turnStatsStart.ModelCalls)
+	m.lastToolCalls = max(0, stats.ToolCalls-m.turnStatsStart.ToolCalls)
 	m.lastSubagents = m.turnSubagents
 	if interrupted {
 		m.statusMsg = "interrupted"

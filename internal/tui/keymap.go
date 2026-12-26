@@ -77,7 +77,7 @@ Commands:
   /logout <provider> Remove provider authentication
   /whoami [provider] Show authentication status
   /context           Show model context and usage
-  /usage             Show token and USD usage
+  /usage             Show tokens, cost, calls and prompt reuse
   /stream            Toggle streaming on/off
   /session           Show current session and recent history
   /session list      Search sessions; Enter resumes, Tab inspects metadata

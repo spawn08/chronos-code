@@ -250,7 +250,11 @@ func (h *workingContextHook) After(ctx context.Context, evt *hooks.Event) error 
 		h.blocks = map[string]map[string]string{key: currentBlocks}
 	}
 	h.mu.Unlock()
-	if existed && len(changed) > 0 && h.o != nil && h.o.store != nil {
+	if existed && len(changed) > 0 && h.o != nil {
+		h.o.cacheStats.observeChanges(ctx, changed)
+		if h.o.store == nil {
+			return nil
+		}
 		data := map[string]any{"zone": "cached_context", "changed_blocks": changed, "before": fmt.Sprintf("%x", previous), "after": fmt.Sprintf("%x", fingerprint)}
 		durable, cancel := durableObservationContext(ctx)
 		defer cancel()

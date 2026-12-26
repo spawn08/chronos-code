@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/spawn08/chronos/engine/hooks"
@@ -14,7 +15,10 @@ import (
 	"github.com/spawn08/chronos/storage"
 )
 
-type requestMetricsHook struct{ store storage.Storage }
+type requestMetricsHook struct {
+	store storage.Storage
+	stats *cacheStatsTracker
+}
 
 func (h requestMetricsHook) Before(_ context.Context, evt *hooks.Event) error {
 	if evt == nil || evt.Type != hooks.EventModelCallBefore {
@@ -63,7 +67,13 @@ func (h requestMetricsHook) Before(_ context.Context, evt *hooks.Event) error {
 }
 
 func (h requestMetricsHook) After(ctx context.Context, evt *hooks.Event) error {
-	if evt == nil || evt.Type != hooks.EventModelCallAfter || h.store == nil || storage.SessionFromContext(ctx) == "" {
+	if evt == nil {
+		return nil
+	}
+	if h.stats != nil {
+		h.stats.observe(ctx, evt)
+	}
+	if evt.Type != hooks.EventModelCallAfter || h.store == nil || storage.SessionFromContext(ctx) == "" {
 		return nil
 	}
 	metrics, ok := evt.Metadata["harness_request_metrics"].(map[string]any)
@@ -92,6 +102,9 @@ func requestBlockHashes(req *model.ChatRequest) map[string]string {
 		name := msg.Name
 		if name == "" {
 			name = string(contextSourceFromMessage(msg))
+		}
+		if name == "" && strings.HasPrefix(msg.Content, "Previous conversation summary:\n") {
+			name = "conversation_summary"
 		}
 		if name == "" {
 			name = "system"

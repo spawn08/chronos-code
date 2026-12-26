@@ -93,6 +93,7 @@ func (m *appModel) resetDisplayedSession() {
 	m.lastMemoryIntent = nil
 	m.lastTurnCost = budget.SessionCost{}
 	m.lastModelCalls = 0
+	m.lastToolCalls = 0
 	m.lastSubagents = 0
 	m.lastAssistantText = ""
 	m.lastTurnItems = nil

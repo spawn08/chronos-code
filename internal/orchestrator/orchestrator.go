@@ -74,6 +74,7 @@ type Orchestrator struct {
 	sessionMgr *session.Manager
 	sessions   map[string]string // agentID -> current sessionID
 	sessionMu  sync.RWMutex
+	cacheStats cacheStatsTracker
 	// taskPlans backs the update_plan tool and the end-of-turn completion gate.
 	taskPlans *taskPlanStore
 
@@ -537,7 +538,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 			MaxOutputTokens: cfg.Tools.UnaryOutputTokens,
 			Store:           store,
 		}))
-		a.Hooks = append(a.Hooks, requestMetricsHook{store: store})
+		a.Hooks = append(a.Hooks, requestMetricsHook{store: store, stats: &orch.cacheStats})
 		// Admit both session and durable delivery budgets as one final hook.
 		// If the second reservation fails before the provider call, undo the first.
 		a.Hooks = append(a.Hooks, deliveryBudgetHook{session: budgetHook{tracker: tracker, orchestrator: orch, agentID: a.ID}})
@@ -3891,7 +3892,8 @@ func (o *Orchestrator) CompactActiveSession(ctx context.Context) error {
 	if o.budget != nil {
 		o.budget.ResetSession(sessionID)
 	}
-	if err := a.CompactSession(ctx, sessionID); err != nil {
+	// Scope summary model calls to the same session as the checkpoint.
+	if err := a.CompactSession(storage.WithSession(ctx, sessionID), sessionID); err != nil {
 		return fmt.Errorf("compact session: %w", err)
 	}
 	if o.budget != nil {
