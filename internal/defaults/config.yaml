@@ -34,6 +34,11 @@ memory:
 
 router:
   enabled: true
+  # Used only by /think auto or --thinking auto.
+  adaptive_effort:
+    low: low
+    medium: medium
+    high: high
   # Optional extra model call for messages without a local intent match.
   llm_fallback: false
 

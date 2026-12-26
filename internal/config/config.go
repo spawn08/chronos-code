@@ -657,10 +657,12 @@ func (c *VerificationConfig) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type RouterConfig struct {
-	LLMFallback  bool              `yaml:"llm_fallback,omitempty"`
-	Enabled      bool              `yaml:"enabled,omitempty"`
-	Model        agent.ModelConfig `yaml:"model,omitempty"`
-	BudgetTokens int               `yaml:"budget_tokens,omitempty"`
+	// AdaptiveEffort maps request scope to a level only in explicit auto mode.
+	AdaptiveEffort map[string]string `yaml:"adaptive_effort,omitempty"`
+	LLMFallback    bool              `yaml:"llm_fallback,omitempty"`
+	Enabled        bool              `yaml:"enabled,omitempty"`
+	Model          agent.ModelConfig `yaml:"model,omitempty"`
+	BudgetTokens   int               `yaml:"budget_tokens,omitempty"`
 }
 
 type SecurityConfig struct {

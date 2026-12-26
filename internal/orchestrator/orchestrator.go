@@ -81,6 +81,7 @@ type Orchestrator struct {
 	router             *router.Router
 	routingConfig      *router.Config
 	routingMu          sync.Mutex
+	adaptiveThinking   bool // guarded by routingMu
 	modelOverrides     map[string]bool
 	roleModels         *roleModelRegistry
 	buildProvider      func(agent.ModelConfig) (model.Provider, error)
@@ -526,6 +527,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		if cfg.Tools.LeanContext {
 			a.Hooks = append(a.Hooks, &scopedRulesHook{root: root, paths: map[string][]string{}})
 		}
+		a.Hooks = append(a.Hooks, thinkingPolicyHook{agentID: a.ID})
 		orch.installWorkingContext(a)
 		a.Hooks = append(a.Hooks, sessionUXHook{orchestrator: orch})
 		// Set the output allowance before the guard reserves room for it.
@@ -2039,6 +2041,7 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 	}
 	ctx = withTaskContract(ctx, contract)
 	ctx = o.applyResolvedModel(ctx, agentID, request.Message)
+	ctx = o.withThinkingPolicy(ctx, agentID, request.Message)
 	if selected, _ := ctx.Value(explicitSkillKey{}).(*skills.Skill); selected != nil {
 		if why := skills.CapabilityRejection(selected, effectiveCapabilityManifest(ctx, a)); why != "" {
 			return ExecutionResult{}, fmt.Errorf("cannot run skill %q with agent %q: %s", selected.Name, agentID, why)
@@ -3243,6 +3246,9 @@ func (o *Orchestrator) ThinkingLevel() string {
 	o.routingMu.Lock()
 	defer o.routingMu.Unlock()
 	a := o.ActiveAgent()
+	if o.adaptiveThinking && a != nil && !nativeThinkingUnsupported(a) {
+		return "auto"
+	}
 	if a == nil || !a.ReasoningConfig.Enabled {
 		return "off"
 	}
@@ -3256,7 +3262,7 @@ func (o *Orchestrator) ThinkingLevel() string {
 }
 
 // SetThinking enables or disables provider-native thinking on every loaded
-// agent. level is off, low, medium, high, xhigh, or max. off keeps each
+// agent. level is auto, off, low, medium, high, xhigh, or max. off keeps each
 // agent's current effort, which still bounds output on providers that apply
 // effort without thinking (Anthropic). Gemini agents that have tools
 // are skipped because Chronos cannot yet preserve their signed thought
@@ -3268,6 +3274,12 @@ func (o *Orchestrator) SetThinking(level string) error {
 	var cfg model.ReasoningConfig
 	off := false
 	switch level {
+	case "auto":
+		if err := o.validateThinkingPolicy(); err != nil {
+			return err
+		}
+		o.adaptiveThinking = true
+		return nil
 	case "off", "none", "false", "0":
 		off = true
 	case "low", "medium", "high", "xhigh", "max":
@@ -3278,9 +3290,10 @@ func (o *Orchestrator) SetThinking(level string) error {
 			Summary:      true,
 		}
 	default:
-		return fmt.Errorf("thinking level %q is invalid (want off, low, medium, high, xhigh, or max)", level)
+		return fmt.Errorf("thinking level %q is invalid (want auto, off, low, medium, high, xhigh, or max)", level)
 	}
 
+	o.adaptiveThinking = false
 	skipped := 0
 	for _, a := range o.agents {
 		if a == nil {
