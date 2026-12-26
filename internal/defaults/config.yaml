@@ -26,6 +26,8 @@ tools:
 memory:
   enabled: true
   backend: "yaml"
+  # Explicit notes only. Opt in to recording outcomes and cross-project layers.
+  layered_enabled: false
   auto_extract: true
 
 router:
@@ -34,7 +36,7 @@ router:
   llm_fallback: false
 
 learning:
-  enabled: true
+  enabled: false
   auto_distill: false
   min_sessions_before_distill: 3
   review_before_apply: true
@@ -42,6 +44,7 @@ learning:
 
 session:
   auto_resume: false
+  recall_prior_summaries: false
   max_history_turns: 0
 
 # Each zero limit independently disables that constraint. Periodic cleanup is

@@ -3,9 +3,11 @@ package orchestrator
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spawn08/chronos-code/internal/config"
+	"github.com/spawn08/chronos-code/internal/memory"
 	"github.com/spawn08/chronos/sdk/agent"
 )
 
@@ -26,12 +28,21 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer o.Close()
+	if o.runtimeMemory != nil || o.learningStore != nil {
+		t.Fatal("unexpected background persistence")
+	}
+	if _, err := o.MemoryStore().Add(memory.CategoryProject, "unrelated nebula note"); err != nil {
+		t.Fatal(err)
+	}
 	provider := &skillContextTestProvider{}
 	ctx = agent.WithModelProvider(ctx, provider)
 	if _, err = o.Execute(ctx, ExecutionRequest{Message: "Explain the project layout without edits."}); err != nil {
 		t.Fatal(err)
 	}
 	req := provider.request(0)
+	if strings.Contains(strings.Join(systemContents(req), "\n"), "nebula") {
+		t.Fatal("injected unrelated recent note")
+	}
 	schemas, err := json.Marshal(req.Tools)
 	if err != nil {
 		t.Fatal(err)

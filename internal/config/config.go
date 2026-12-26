@@ -681,8 +681,8 @@ type MemoryConfig struct {
 	MaxRecords          int `yaml:"max_records,omitempty"`
 }
 
-// LayeredMemoryEnabled defaults layered memory on. Enabled remains the master
-// memory switch and must also be honored by callers.
+// LayeredMemoryEnabled preserves the legacy zero-value behavior for programmatic
+// callers. The bundled YAML opts out; Enabled remains the master switch.
 func (c MemoryConfig) LayeredMemoryEnabled() bool {
 	return c.LayeredEnabled == nil || *c.LayeredEnabled
 }
@@ -700,8 +700,8 @@ type SessionConfig struct {
 	ContextReport        *bool `yaml:"context_report,omitempty"`
 }
 
-// RecallPriorSummariesEnabled keeps cross-session context enabled unless an
-// operator explicitly turns it off for rollback.
+// RecallPriorSummariesEnabled preserves legacy programmatic callers. The bundled
+// YAML requires an explicit opt-in to cross-session summaries.
 func (c SessionConfig) RecallPriorSummariesEnabled() bool {
 	return c.RecallPriorSummaries == nil || *c.RecallPriorSummaries
 }

@@ -1413,24 +1413,27 @@ func setupMemory(cfg *config.Config, agents map[string]*agent.Agent) *memory.Sto
 			if prev != nil {
 				messages = append(messages, prev(ctx)...)
 			}
-			tenantStore := store.ForContext(ctx)
 			if msg, ok := ctx.Value(messageKey{}).(string); ok && msg != "" {
-				scored, err := tenantStore.Recall(msg, 5)
+				// Never substitute unrelated recent notes on a query miss,
+				// including when the optional database layer is off.
+				scored, err := store.ForContext(memory.WithRankedRecall(ctx)).Recall(msg, 5)
 				if err != nil {
 					contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedSourceError)
 					return messages
 				}
-				if len(scored) > 0 {
-					content := formatScoredMemories(scored)
-					truncated := false
-					for _, item := range scored {
-						truncated = truncated || len(item.Record.Content) > 120
-					}
-					contextSourceSelected(ctx, ContextSourceMemory, len(scored), len(content), truncated)
-					return append(messages, model.Message{Role: model.RoleSystem, Content: content, TurnScoped: true})
+				if len(scored) == 0 {
+					contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedNotSelected)
+					return messages
 				}
+				content := formatScoredMemories(scored)
+				truncated := false
+				for _, item := range scored {
+					truncated = truncated || len(item.Record.Content) > 120
+				}
+				contextSourceSelected(ctx, ContextSourceMemory, len(scored), len(content), truncated)
+				return append(messages, model.Message{Role: model.RoleSystem, Content: content, TurnScoped: true})
 			}
-			block, err := tenantStore.ContextBlock(5)
+			block, err := store.ForContext(ctx).ContextBlock(5)
 			if err != nil {
 				contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedSourceError)
 				return messages

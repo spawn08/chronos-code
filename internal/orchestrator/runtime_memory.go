@@ -194,11 +194,6 @@ func setupRuntimeMemory(ctx context.Context, cfg *config.Config, paths config.Pr
 		a.ContextPinsFn = func(ctx context.Context) []model.Message {
 			var pins []model.Message
 			if previous != nil {
-				// The chained YAML source should only fall back to recent
-				// notes when there is no query to rank against.
-				if query, _ := ctx.Value(messageKey{}).(string); query != "" {
-					ctx = memory.WithRankedRecall(ctx)
-				}
 				pins = previous(ctx)
 			}
 			if pin := r.recallPin(ctx, userID); pin != "" {

@@ -168,7 +168,7 @@ func TestMemoryOptionsYAMLMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Memory.Enabled || !cfg.Memory.LayeredMemoryEnabled() || cfg.Memory.SemanticMemoryEnabled() {
+	if !cfg.Memory.Enabled || cfg.Memory.LayeredMemoryEnabled() || cfg.Memory.SemanticMemoryEnabled() || cfg.Session.RecallPriorSummariesEnabled() || cfg.Learning.Enabled {
 		t.Fatalf("unexpected memory defaults: %+v", cfg.Memory)
 	}
 	for _, tt := range []struct {
@@ -234,7 +234,7 @@ func TestLoadProjectPaths(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CHRONOS_CODE_DATA_HOME", dataHome)
 	for path, text := range map[string]string{
-		filepath.Join(home, ConfigDirName, "config.yaml"): "defaults:\n  storage:\n    dsn: .chronos-code/sessions.db\nmemory:\n  semantic_enabled: true\n  organization_id: example\n",
+		filepath.Join(home, ConfigDirName, "config.yaml"): "defaults:\n  storage:\n    dsn: .chronos-code/sessions.db\nmemory:\n  layered_enabled: true\n  semantic_enabled: true\n  organization_id: example\n",
 		filepath.Join(root, ConfigDirName, "config.yaml"): "defaults:\n  model:\n    model: project-model\n",
 		filepath.Join(base, "cli.yaml"):                   "memory:\n  semantic_enabled: false\n",
 		filepath.Join(root, ConfigDirName, "sessions.db"): "legacy session sentinel",
