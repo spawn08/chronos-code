@@ -1,0 +1,55 @@
+package orchestrator
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/spawn08/chronos-code/internal/config"
+	"github.com/spawn08/chronos/sdk/agent"
+)
+
+func TestEmbeddedInteractiveRequest(t *testing.T) {
+	root, _ := runtimeTestEnvironment(t)
+	t.Chdir(root)
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range cfg.Agents {
+		cfg.Agents[i].Model = runtimeTestConfig(root).Agents[0].Model
+	}
+	cfg.MCP.Strict = true
+	ctx := t.Context()
+	o, err := New(ctx, cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	provider := &skillContextTestProvider{}
+	ctx = agent.WithModelProvider(ctx, provider)
+	if _, err = o.Execute(ctx, ExecutionRequest{Message: "Explain the project layout without edits."}); err != nil {
+		t.Fatal(err)
+	}
+	req := provider.request(0)
+	schemas, err := json.Marshal(req.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, def := range req.Tools {
+		names = append(names, def.Function.Name)
+	}
+	t.Logf("%d schemas, %d JSON bytes: %v", len(names), len(schemas), names)
+	for _, name := range []string{"file_list", "list_artifacts", "kill_shell", "message_tool"} {
+		if slices.Contains(names, name) {
+			t.Fatalf("%s not deferred", name)
+		}
+		if _, err := o.ActiveAgent().Tools.Execute(ctx, "discover_tools", map[string]any{"name": name}); err != nil {
+			t.Fatalf("discover %s: %v", name, err)
+		}
+	}
+	if len(names) > 17 || len(schemas) > 13000 || len(names) == 0 {
+		t.Fatalf("unexpected default schema footprint")
+	}
+}

@@ -57,7 +57,7 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 	}
 	a.Tools.Register(&tool.Definition{
 		Name: "discover_tools", Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead},
-		Description: "Discover specialized schemas by namespace, exact name, or query. Returns at most 20 schemas; narrow a truncated query. Use call_tool to execute; discovery does not grant authority.",
+		Description: "Find up to 20 specialized schemas by namespace, exact name or query. Narrow truncated results.",
 		Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"namespace": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"},
 		}},
@@ -121,7 +121,7 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 	})
 	a.Tools.Register(&tool.Definition{
 		Name: "call_tool", Permission: tool.PermAllow,
-		Description: "Execute a discovered tool with its normal authorization, approvals, hooks and output wrappers. Dispatch is ordered; never dispatch call_tool or discover_tools.",
+		Description: "Run a discovered tool in order. Normal permissions apply. Cannot dispatch call_tool or discover_tools.",
 		Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"name": map[string]any{"type": "string", "minLength": 1}, "arguments": map[string]any{"type": "object"},
 		}, "required": []string{"name", "arguments"}},
@@ -225,14 +225,17 @@ func deferredCatalog(registry *tool.Registry, core map[string]bool) string {
 	}
 	sort.Strings(order)
 	var catalog strings.Builder
-	catalog.WriteString("Specialized tool catalog (current registry; availability is not authorization). Use discover_tools with namespace/name/query, then call_tool with name and arguments. Approvals and effect grants still apply.")
+	catalog.WriteString("Specialized tool catalog (current registry; permissions apply). Use discover_tools then call_tool:")
 	for i, namespace := range order {
 		if i == 24 || catalog.Len() > 3000 {
 			catalog.WriteString("\nAdditional namespaces omitted; discover_tools accepts a name or query.")
 			break
 		}
 		group := groups[namespace]
-		fmt.Fprintf(&catalog, "\n- %s: %d available, %d unavailable", validPrefix(namespace, 80), group.available, group.unavailable)
+		fmt.Fprintf(&catalog, "\n- %s: %d available", validPrefix(namespace, 80), group.available)
+		if group.unavailable > 0 {
+			fmt.Fprintf(&catalog, ", %d unavailable", group.unavailable)
+		}
 	}
 	return catalog.String()
 }

@@ -12,7 +12,7 @@ tools:
   compression_threshold_tokens: 8000
   # Specialized schemas are discovered lazily; permissions and middleware still apply.
   deferred_schemas: true
-  core_tools: [file_read, file_write, file_edit, file_list, file_glob, file_grep, shell, await_shell, kill_shell, update_plan, skill, codebase_search, codebase_context, read_artifact, list_artifacts, read_history, discover_tools, call_tool, await_tool, cancel_tool, message_tool]
+  core_tools: [file_read, file_write, file_edit, file_glob, file_grep, shell, await_shell, update_plan, skill, codebase_search, codebase_context, read_artifact, read_history, discover_tools, call_tool, await_tool, cancel_tool]
   journal: true
   lean_context: true
   fresh_edits: true

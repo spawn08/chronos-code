@@ -123,7 +123,8 @@ func TestInteractivePolicyBudget(t *testing.T) {
 		}
 		total += counter.CountString(policy.SystemPrompt)
 	}
-	if total > 1200 {
-		t.Errorf("combined interactive policy = %d estimated tokens; budget 1200", total)
+	t.Logf("combined interactive policy = %d estimated tokens", total)
+	if total > 850 {
+		t.Errorf("combined interactive policy = %d estimated tokens; budget 850", total)
 	}
 }
