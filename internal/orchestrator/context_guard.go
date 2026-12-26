@@ -462,7 +462,7 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 	dropSources := func(sources []ContextSourceKind) {
 		for _, source := range sources {
 			for i := 0; total > limit && i < len(msgs); i++ {
-				if msgs[i].Role != model.RoleSystem || contextSourceFromMessage(msgs[i]) != source {
+				if msgs[i].Role != model.RoleSystem || msgs[i].Name == pinnedProjectRules || contextSourceFromMessage(msgs[i]) != source {
 					continue
 				}
 				total -= counter.CountTokens([]model.Message{msgs[i]})

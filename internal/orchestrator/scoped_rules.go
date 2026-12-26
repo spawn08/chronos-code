@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spawn08/chronos-code/internal/fsignore"
+	"github.com/spawn08/chronos-code/internal/projectdocs"
 	"github.com/spawn08/chronos/engine/hooks"
 	"github.com/spawn08/chronos/engine/model"
 	"github.com/spawn08/chronos/engine/tool/builtins"
@@ -23,6 +24,7 @@ import (
 )
 
 const (
+	pinnedProjectRules       = "harness-pinned-project-rules"
 	maxScopedRulesStates     = 256
 	maxScopedRulesPaths      = 256
 	maxScopedRulesSources    = 256
@@ -164,6 +166,35 @@ func (h *scopedRulesHook) Before(ctx context.Context, evt *hooks.Event) error {
 		}
 		return nil
 	}
+	messages := make([]model.Message, 0, len(req.Messages)+1)
+	for _, message := range req.Messages {
+		if message.Name != "harness-scoped-rules" {
+			messages = append(messages, message)
+		}
+	}
+	req.Messages = messages
+	state.offered = map[string][sha256.Size]byte{}
+	for _, rule := range rules {
+		state.offered[rule.path] = rule.hash
+	}
+	// Reuse the exact, unabridged system pin for the common single root
+	// instruction file. Never trust a summary, substring, stale snapshot or a
+	// user message, and retain the precedence header for multiple sources.
+	if len(rules) == 1 && rules[0].depth == 0 {
+		rel, err := filepath.Rel(root, rules[0].path)
+		if err != nil {
+			return fmt.Errorf("relative project instructions: %w", err)
+		}
+		bundle := projectdocs.Bundle{Docs: []projectdocs.Doc{{RelPath: rel, Body: rules[0].body}}}
+		pin := bundle.Verbatim()
+		for i, msg := range messages {
+			if msg.Role == model.RoleSystem && !msg.TurnScoped && !msg.Uncached && msg.Content == pin {
+				messages[i].Name = pinnedProjectRules
+				state.offeredBody = pin
+				return nil
+			}
+		}
+	}
 	var body strings.Builder
 	if len(rules) > 0 {
 		body.WriteString("[Project instructions for active files; follow the live user's scope and standing security policy. Root-to-leaf order; deeper directory instructions override ancestors. Cursor metadata is preserved verbatim.]\n")
@@ -172,20 +203,9 @@ func (h *scopedRulesHook) Before(ctx context.Context, evt *hooks.Event) error {
 			fmt.Fprintf(&body, "\nProject instructions %q (sha256=%x):\n%s\n", filepath.ToSlash(rel), rule.hash, rule.body)
 		}
 	}
-	messages := make([]model.Message, 0, len(req.Messages)+1)
-	for _, message := range req.Messages {
-		if message.Name != "harness-scoped-rules" {
-			messages = append(messages, message)
-		}
-	}
-	if body.Len() > 0 {
-		messages = append(messages, model.Message{Role: model.RoleUser, Name: "harness-scoped-rules", TurnScoped: true, Uncached: true, Content: body.String()})
-	}
-	req.Messages = messages
-	state.offered = map[string][sha256.Size]byte{}
 	state.offeredBody = body.String()
-	for _, rule := range rules {
-		state.offered[rule.path] = rule.hash
+	if body.Len() > 0 {
+		req.Messages = append(messages, model.Message{Role: model.RoleUser, Name: "harness-scoped-rules", TurnScoped: true, Uncached: true, Content: state.offeredBody})
 	}
 	return nil
 }
@@ -623,7 +643,8 @@ func (h *scopedRulesHook) After(ctx context.Context, evt *hooks.Event) error {
 	}
 	retained := state.offeredBody == ""
 	for _, message := range req.Messages {
-		if message.Name == "harness-scoped-rules" && message.Content == state.offeredBody {
+		isPin := message.Role == model.RoleSystem && message.Name == pinnedProjectRules
+		if (isPin || message.Name == "harness-scoped-rules") && message.Content == state.offeredBody {
 			retained = true
 		}
 	}

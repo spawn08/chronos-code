@@ -38,11 +38,11 @@ func TestLoadMergesRootToLeafInOrder(t *testing.T) {
 		t.Errorf("Docs[1].Body = %q, want leaf instructions (leaf-last order)", b.Docs[1].Body)
 	}
 
-	raw := b.raw()
+	raw := b.Verbatim()
 	rootIdx := strings.Index(raw, "root instructions")
 	leafIdx := strings.Index(raw, "leaf instructions")
 	if rootIdx == -1 || leafIdx == -1 || rootIdx > leafIdx {
-		t.Fatalf("raw() = %q, want root instructions before leaf instructions", raw)
+		t.Fatalf("Verbatim() = %q, want root instructions before leaf instructions", raw)
 	}
 }
 
@@ -82,8 +82,8 @@ func TestLoadEmptyWorkspaceReturnsEmptyBundle(t *testing.T) {
 	if !b.Empty() {
 		t.Fatalf("Empty() = false, want true for a workspace with no instructions files")
 	}
-	if b.raw() != "" {
-		t.Errorf("raw() = %q, want empty", b.raw())
+	if b.Verbatim() != "" {
+		t.Errorf("Verbatim() = %q, want empty", b.Verbatim())
 	}
 }
 
