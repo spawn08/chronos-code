@@ -100,6 +100,9 @@ func requestBlockHashes(req *model.ChatRequest) map[string]string {
 			continue
 		}
 		name := msg.Name
+		if name == pinnedProjectRules {
+			name = string(ContextSourceProjectDocs)
+		}
 		if name == "" {
 			name = string(contextSourceFromMessage(msg))
 		}
