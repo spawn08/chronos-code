@@ -17,10 +17,17 @@ jobs:
         with:
           path: chronos-code
 
-      - name: Checkout chronos (sibling dependency)
+      - name: Read pinned Chronos revision
+        id: chronos
+        run: |
+          revision="$(tr -d '[:space:]' < chronos-code/release/chronos.version)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned Chronos
         uses: actions/checkout@v4
         with:
           repository: spawn08/chronos
+          ref: ${{ steps.chronos.outputs.revision }}
           path: chronos
           token: ${{ secrets.CHRONOS_CHECKOUT_TOKEN || secrets.GITHUB_TOKEN }}
 
@@ -42,10 +49,17 @@ jobs:
         with:
           path: chronos-code
 
-      - name: Checkout chronos (sibling dependency)
+      - name: Read pinned Chronos revision
+        id: chronos
+        run: |
+          revision="$(tr -d '[:space:]' < chronos-code/release/chronos.version)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned Chronos
         uses: actions/checkout@v4
         with:
           repository: spawn08/chronos
+          ref: ${{ steps.chronos.outputs.revision }}
           path: chronos
           token: ${{ secrets.CHRONOS_CHECKOUT_TOKEN || secrets.GITHUB_TOKEN }}
 
@@ -76,10 +90,17 @@ jobs:
         with:
           path: chronos-code
 
-      - name: Checkout chronos (sibling dependency)
+      - name: Read pinned Chronos revision
+        id: chronos
+        run: |
+          revision="$(tr -d '[:space:]' < chronos-code/release/chronos.version)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned Chronos
         uses: actions/checkout@v4
         with:
           repository: spawn08/chronos
+          ref: ${{ steps.chronos.outputs.revision }}
           path: chronos
           token: ${{ secrets.CHRONOS_CHECKOUT_TOKEN || secrets.GITHUB_TOKEN }}
 
@@ -102,10 +123,17 @@ jobs:
         with:
           path: chronos-code
 
-      - name: Checkout chronos (sibling dependency)
+      - name: Read pinned Chronos revision
+        id: chronos
+        run: |
+          revision="$(tr -d '[:space:]' < chronos-code/release/chronos.version)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned Chronos
         uses: actions/checkout@v4
         with:
           repository: spawn08/chronos
+          ref: ${{ steps.chronos.outputs.revision }}
           path: chronos
           token: ${{ secrets.CHRONOS_CHECKOUT_TOKEN || secrets.GITHUB_TOKEN }}
 
@@ -128,10 +156,17 @@ jobs:
         with:
           path: chronos-code
 
-      - name: Checkout chronos (sibling dependency)
+      - name: Read pinned Chronos revision
+        id: chronos
+        run: |
+          revision="$(tr -d '[:space:]' < chronos-code/release/chronos.version)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned Chronos
         uses: actions/checkout@v4
         with:
           repository: spawn08/chronos
+          ref: ${{ steps.chronos.outputs.revision }}
           path: chronos
           token: ${{ secrets.CHRONOS_CHECKOUT_TOKEN || secrets.GITHUB_TOKEN }}
 
