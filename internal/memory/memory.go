@@ -2,8 +2,7 @@
 // chronos-code. It is a from-scratch package: it does not wrap or depend on
 // chronos's own runtime memory system (github.com/spawn08/chronos/sdk/memory
 // is unrelated). Memory records are grouped into exactly three categories —
-// project, user, feedback — mirroring how Claude Code's own memory system
-// separates concerns, and are persisted as one YAML file per category so
+// project, user, feedback — and persisted as one YAML file per category so
 // that changes are easy to diff and review in version control.
 package memory
 
@@ -19,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spawn08/chronos/storage"
 	"gopkg.in/yaml.v3"
@@ -81,8 +81,9 @@ type fileDoc struct {
 // can't both load the same snapshot and have one silently overwrite the
 // other's write.
 type Store struct {
-	dir string
-	mu  *sync.Mutex
+	dir        string
+	mu         *sync.Mutex
+	rankedOnly bool
 }
 
 // NewStore returns a Store rooted at dir. It does not create dir eagerly;
@@ -91,18 +92,30 @@ func NewStore(dir string) *Store {
 	return &Store{dir: dir, mu: &sync.Mutex{}}
 }
 
+type rankedRecallKey struct{}
+
+// WithRankedRecall marks automatic prompt assembly. A miss must not trigger a
+// second read and an unrelated recent-notes fallback. Explicit search and
+// query-less browsing keep their legacy behavior.
+func WithRankedRecall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rankedRecallKey{}, true)
+}
+
 // ForContext returns the memory partition for ctx's storage tenant. The
 // default storage tenant keeps the original local directory layout.
 func (s *Store) ForContext(ctx context.Context) *Store {
 	tenantID := storage.TenantFromContext(ctx)
-	if tenantID == storage.DefaultTenant {
+	ranked, _ := ctx.Value(rankedRecallKey{}).(bool)
+	if tenantID == storage.DefaultTenant && !ranked {
 		return s
 	}
-	sum := sha256.Sum256([]byte(tenantID))
-	return &Store{
-		dir: filepath.Join(s.dir, "tenants", hex.EncodeToString(sum[:])),
-		mu:  s.mu,
+	view := *s
+	view.rankedOnly = ranked
+	if tenantID != storage.DefaultTenant {
+		sum := sha256.Sum256([]byte(tenantID))
+		view.dir = filepath.Join(s.dir, "tenants", hex.EncodeToString(sum[:]))
 	}
+	return &view
 }
 
 func (s *Store) pathFor(category Category) string {
@@ -188,9 +201,7 @@ func newID() (string, error) {
 	return "mem_" + hex.EncodeToString(buf), nil
 }
 
-// Add validates category, creates a new Record with a generated ID and the
-// current time, appends it to the category's YAML file (creating the file
-// and store directory if needed), and returns the created Record.
+// Add persists a new note or returns the identical active local note.
 func (s *Store) Add(category Category, content string) (Record, error) {
 	if !isValidCategory(category) {
 		return Record{}, fmt.Errorf("memory: invalid category %q", category)
@@ -198,6 +209,20 @@ func (s *Store) Add(category Category, content string) (Record, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	doc, err := s.load(category)
+	if err != nil {
+		return Record{}, err
+	}
+	// Retrying the same local note should not create another ID that must
+	// be forgotten separately. Never resurrect invalidated or legacy notes.
+	for _, existing := range doc.Records {
+		if existing.Validated && !existing.Invalidated && existing.Category == category &&
+			existing.Content == content && existing.Kind == "fact" && existing.Source == "local" &&
+			existing.Repository == filepath.Clean(s.dir) && existing.Revision == "current" && existing.Fingerprint == "current" {
+			return existing, nil
+		}
+	}
 
 	id, err := newID()
 	if err != nil {
@@ -220,10 +245,6 @@ func (s *Store) Add(category Category, content string) (Record, error) {
 		UpdatedAt:             time.Now(),
 	}
 
-	doc, err := s.load(category)
-	if err != nil {
-		return Record{}, err
-	}
 	doc.Records = append(doc.Records, rec)
 
 	if err := s.save(category, doc); err != nil {
@@ -312,6 +333,18 @@ const (
 	contextBlockMaxTotalLen   = 800
 )
 
+func notePreview(content string) string {
+	content = strings.TrimSpace(content)
+	if len(content) <= contextBlockMaxContentLen {
+		return content
+	}
+	end := contextBlockMaxContentLen - len("...")
+	for end > 0 && !utf8.RuneStart(content[end]) {
+		end--
+	}
+	return content[:end] + "..."
+}
+
 // ContextBlock builds a short, human-readable multi-line text summary of the
 // most recent maxRecords records (across all categories, most-recent-first).
 // It returns "" (with a nil error) if the store has zero records. Each
@@ -323,6 +356,9 @@ const (
 // This is intended to be called once per conversation turn by chronos-code's
 // orchestrator, so it must stay fast and fully deterministic (no LLM calls).
 func (s *Store) ContextBlock(maxRecords int) (string, error) {
+	if s.rankedOnly || maxRecords == 0 {
+		return "", nil
+	}
 	all, err := s.List("")
 	if err != nil {
 		return "", err
@@ -331,27 +367,20 @@ func (s *Store) ContextBlock(maxRecords int) (string, error) {
 		return "", nil
 	}
 
-	// Most-recent-first.
-	sort.Slice(all, func(i, j int) bool {
-		return all[i].CreatedAt.After(all[j].CreatedAt)
-	})
-	if maxRecords >= 0 && maxRecords < len(all) {
-		all = all[:maxRecords]
-	}
-
+	// List already sorted oldest first. Apply the limit only to usable notes.
 	header := "Known project/user/feedback notes:"
 	var b strings.Builder
 	b.WriteString(header)
 	total := len(header)
-	added := false
-
-	for _, rec := range all {
+	seen := make(map[string]bool)
+	for i := len(all) - 1; i >= 0 && len(seen) != maxRecords; i-- {
+		rec := all[i]
 		if !rec.Validated || rec.Invalidated {
 			continue
 		}
-		content := rec.Content
-		if len(content) > contextBlockMaxContentLen {
-			content = content[:contextBlockMaxContentLen] + "..."
+		content := notePreview(rec.Content)
+		if content == "" || seen[content] {
+			continue
 		}
 		line := fmt.Sprintf("\n- [%s] %s", rec.Category, content)
 		if total+len(line) > contextBlockMaxTotalLen {
@@ -359,10 +388,10 @@ func (s *Store) ContextBlock(maxRecords int) (string, error) {
 		}
 		b.WriteString(line)
 		total += len(line)
-		added = true
+		seen[content] = true
 	}
 
-	if !added {
+	if len(seen) == 0 {
 		return "", nil
 	}
 	return b.String(), nil

@@ -174,34 +174,31 @@ func setupRuntimeMemory(ctx context.Context, cfg *config.Config, paths config.Pr
 		return nil, err
 	}
 	r := &runtimeMemory{store: store, options: options, stop: make(chan struct{})}
-	definitions, err := memory.LayerTools(store, options)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
+	if len(agents) == 0 {
+		if _, err := memory.LayerTools(store, options); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
 	}
 	for _, a := range agents {
 		userID := a.UserID
-		if _, err := memory.LayerTools(store, r.optionsFor(ctx, userID)); err != nil {
+		definitions, err := memory.SessionLayerTools(store, r.optionsFor(ctx, userID))
+		if err != nil {
 			_ = store.Close()
 			return nil, fmt.Errorf("memory options for agent %s: %w", a.ID, err)
 		}
-		for i, definition := range definitions {
-			wrapped := *definition
-			// The factory captures SessionID. Rebind a copied option per call so
-			// resume, explicit sessions, and delegates never use startup provenance.
-			wrapped.Handler = func(ctx context.Context, args map[string]any) (any, error) {
-				defs, err := memory.LayerTools(store, r.optionsFor(ctx, userID))
-				if err != nil {
-					return nil, err
-				}
-				return defs[i].Handler(ctx, args)
-			}
-			a.Tools.Register(&wrapped)
+		for _, definition := range definitions {
+			a.Tools.Register(definition)
 		}
 		previous := a.ContextPinsFn
 		a.ContextPinsFn = func(ctx context.Context) []model.Message {
 			var pins []model.Message
 			if previous != nil {
+				// The chained YAML source should only fall back to recent
+				// notes when there is no query to rank against.
+				if query, _ := ctx.Value(messageKey{}).(string); query != "" {
+					ctx = memory.WithRankedRecall(ctx)
+				}
 				pins = previous(ctx)
 			}
 			if pin := r.recallPin(ctx, userID); pin != "" {
@@ -227,33 +224,25 @@ func (r *runtimeMemory) recallPin(ctx context.Context, userID ...string) string 
 	if strings.TrimSpace(query) == "" {
 		return ""
 	}
-	scopes := []memory.Scope{memory.ScopeProject, memory.ScopeUser}
-	if r.options.OrganizationID != "" {
-		scopes = append(scopes, memory.ScopeOrganization)
-	}
-	scopes = append(scopes, memory.ScopeTenant)
-	var selected []memory.LayerRecord
-	for _, scope := range scopes {
-		records, err := r.store.Recall(ctx, r.optionsFor(ctx, userID...), memory.LayerQuery{Scope: scope, Query: boundedMemoryText(query, 1024)})
-		if err != nil {
-			contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedSourceError)
-			continue
-		}
-		for _, record := range records {
-			candidate := append(selected, record)
-			data, _ := json.Marshal(candidate)
-			if len(candidate) > r.options.Budget.MaxRecords || len(layerDataHeader)+len(data) > r.options.Budget.MaxBytes {
-				break
-			}
-			selected = candidate
-		}
-	}
-	if len(selected) == 0 {
+	options := r.optionsFor(ctx, userID...)
+	options.Budget.MaxBytes -= len(layerDataHeader)
+	if options.Budget.MaxBytes < 2 || ctx.Err() != nil {
 		return ""
 	}
-	data, _ := json.Marshal(selected)
-	content := layerDataHeader + string(data)
-	contextSourceSelected(ctx, ContextSourceMemory, len(selected), len(content), false)
+	query = boundedMemoryText(query, 1024)
+	if _, command, _ := memory.ParseIntent(query); command {
+		return ""
+	}
+	data, count, err := r.store.RecallContext(ctx, options, query)
+	if err != nil {
+		contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedSourceError)
+		return ""
+	}
+	if count == 0 {
+		return ""
+	}
+	content := layerDataHeader + data
+	contextSourceSelected(ctx, ContextSourceMemory, count, len(content), false)
 	return content
 }
 
@@ -273,6 +262,22 @@ func (r *runtimeMemory) recordEpisode(ctx context.Context, request, outcome stri
 	if r == nil {
 		return
 	}
+	if _, durable := execution.OperationLeaseFromContext(ctx); durable {
+		if grant, constrained := security.EffectGrantFromContext(ctx); constrained {
+			if _, write := grant[security.EffectDeliveryWrite]; !write {
+				return
+			}
+		}
+	}
+	// Memory commands have their own persistence and deletion semantics. Do
+	// not re-save payloads (even when extraction is disabled) in a second store.
+	request = boundedMemoryText(request, 1024)
+	if _, command, _ := memory.ParseIntent(request); command || strings.TrimSpace(request) == "" {
+		return
+	}
+	if executionErr == nil && strings.TrimSpace(outcome) == "" {
+		return
+	}
 	status := "completed"
 	if executionErr != nil {
 		status = "failed"
@@ -282,14 +287,14 @@ func (r *runtimeMemory) recordEpisode(ctx context.Context, request, outcome stri
 			status = "canceled"
 		}
 	}
-	content := "Task: " + boundedMemoryText(request, 1024) + "\nOutcome (" + status + "): " + boundedMemoryText(outcome, 2048)
+	content := "Task: " + request + "\nOutcome (" + status + "): " + boundedMemoryText(outcome, 2048)
 	// Completion/cancellation writes retain tenant/session values, with bounded
 	// time independent of an already canceled model request.
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	_, err := r.store.Record(writeCtx, r.optionsFor(ctx), memory.LayerRecordInput{
 		Kind: memory.KindEpisodic, Scope: memory.ScopeProject, Content: content,
-		Source: "task:" + boundedMemoryText(TaskIDFromContext(ctx), 480), Revision: "task-outcome/v1",
+		Source: "task:" + boundedMemoryText(TaskIDFromContext(ctx), 480), Revision: memory.TaskOutcomeRevision,
 	})
 	if err != nil {
 		contextSourceOmitted(ctx, ContextSourceMemory, ContextOmittedSourceError)
@@ -297,13 +302,6 @@ func (r *runtimeMemory) recordEpisode(ctx context.Context, request, outcome stri
 }
 
 func (o *Orchestrator) recordEpisode(ctx context.Context, request, outcome string, executionErr error) {
-	if _, durable := execution.OperationLeaseFromContext(ctx); durable {
-		if grant, constrained := security.EffectGrantFromContext(ctx); constrained {
-			if _, write := grant[security.EffectDeliveryWrite]; !write {
-				return
-			}
-		}
-	}
 	o.runtimeMemory.recordEpisode(ctx, request, outcome, executionErr)
 }
 
@@ -330,9 +328,9 @@ func (r *runtimeMemory) observeStream(ctx context.Context, input <-chan *model.C
 		}
 		defer cancel()
 		defer close(out)
-		var outcome string
+		var outcome strings.Builder
 		var executionErr error
-		defer func() { r.recordEpisode(ctx, request, outcome, executionErr) }()
+		defer func() { r.recordEpisode(ctx, request, outcome.String(), executionErr) }()
 		for {
 			select {
 			case <-ctx.Done():
@@ -349,16 +347,18 @@ func (r *runtimeMemory) observeStream(ctx context.Context, input <-chan *model.C
 					return
 				}
 				if response != nil {
-					if len(response.ToolCalls) > 0 {
-						outcome = ""
-					}
 					if response.Err != nil {
 						executionErr = response.Err
 					}
-					if response.Delta {
-						outcome = boundedMemoryText(outcome+boundedMemoryText(response.Content, 2048), 2048)
-					} else if response.Content != "" {
-						outcome = boundedMemoryText(response.Content, 2048)
+					if len(response.ToolCalls) > 0 {
+						outcome.Reset()
+					} else if response.Content != "" && executionErr == nil {
+						if !response.Delta {
+							outcome.Reset()
+						}
+						if remaining := 2048 - outcome.Len(); remaining > 0 {
+							outcome.WriteString(boundedMemoryText(response.Content, remaining))
+						}
 					}
 				}
 				select {

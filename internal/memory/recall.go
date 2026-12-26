@@ -23,6 +23,24 @@ const minScore = 0.05
 // nil. Results are sorted by score descending and limited to maxResults
 // (0 or negative means unlimited).
 func (s *Store) Recall(query string, maxResults int) ([]ScoredRecord, error) {
+	var queryTokens []string
+	if s.rankedOnly {
+		if len(query) > 1024 {
+			query = query[:1024]
+		}
+		if intent, command, _ := ParseIntent(query); command {
+			if intent.Action != IntentRemember {
+				return nil, nil
+			}
+			query = intent.Payload
+			queryTokens = tokenize(query)
+		} else {
+			queryTokens = contextTerms(query)
+		}
+		if len(queryTokens) == 0 {
+			return nil, nil
+		}
+	}
 	all, err := s.List("")
 	if err != nil {
 		return nil, err
@@ -45,7 +63,9 @@ func (s *Store) Recall(query string, maxResults int) ([]ScoredRecord, error) {
 		return out, nil
 	}
 
-	queryTokens := tokenize(queryLower)
+	if !s.rankedOnly {
+		queryTokens = tokenize(queryLower)
+	}
 	if len(queryTokens) == 0 {
 		return nil, nil
 	}
@@ -55,6 +75,10 @@ func (s *Store) Recall(query string, maxResults int) ([]ScoredRecord, error) {
 	for _, rec := range all {
 		if !rec.Validated || rec.Invalidated {
 			continue
+		}
+		if s.rankedOnly {
+			// Match only the portion that will be visible to the model.
+			rec.Content = notePreview(rec.Content)
 		}
 		score := scoreRecord(queryLower, queryTF, len(queryTokens), rec)
 		if score >= minScore {
@@ -69,6 +93,24 @@ func (s *Store) Recall(query string, maxResults int) ([]ScoredRecord, error) {
 		return scored[i].Record.CreatedAt.After(scored[j].Record.CreatedAt)
 	})
 
+	if s.rankedOnly {
+		// Deduplicate what will actually reach the model, not the invisible
+		// suffixes of long notes. Do not mutate persisted or API records.
+		seen := make(map[string]bool)
+		unique := scored[:0]
+		for _, item := range scored {
+			preview := item.Record.Content
+			if seen[preview] {
+				continue
+			}
+			seen[preview] = true
+			unique = append(unique, item)
+			if len(unique) == maxResults && maxResults > 0 {
+				break
+			}
+		}
+		scored = unique
+	}
 	if maxResults > 0 && len(scored) > maxResults {
 		scored = scored[:maxResults]
 	}
