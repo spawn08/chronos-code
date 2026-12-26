@@ -50,7 +50,40 @@ func (h deliveryBudgetHook) Before(ctx context.Context, event *hooks.Event) erro
 }
 
 func (h deliveryBudgetHook) After(ctx context.Context, event *hooks.Event) error {
-	return errors.Join(h.usage.After(ctx, event), h.session.After(ctx, event))
+	// Read the pinned rates before session reconciliation consumes them.
+	// Always unwind both reservations, including when a task limit trips.
+	return errors.Join(recordTaskRound(ctx, event), h.usage.After(ctx, event), h.session.After(ctx, event))
+}
+
+func recordTaskRound(ctx context.Context, event *hooks.Event) error {
+	runtime, ok := taskRuntimeFromContext(ctx)
+	if !ok || event.Type != hooks.EventModelCallAfter || event.Error != nil {
+		return nil
+	}
+	response, _ := event.Output.(*model.ChatResponse)
+	if response == nil {
+		return nil
+	}
+	var price budget.ModelPrice
+	var err error
+	if reserved, ok := event.Metadata[budgetReservationMetadataKey].(budgetReservation); ok {
+		price, err = reserved.tracker.ReservedPrice(reserved.id)
+		if err != nil {
+			return err
+		}
+	} else if _, ok := event.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
+		err = budget.ErrUnknownModel
+	} else {
+		return nil
+	}
+	runtime.usageMu.Lock()
+	defer runtime.usageMu.Unlock()
+	// Only the root's SDK summary needs suppressing; a child is not part
+	// of that summary even when the parent has no budget hook of its own.
+	if delegated, _ := ctx.Value(subagentActiveKey{}).(bool); !delegated {
+		runtime.roundUsage = true
+	}
+	return runtime.addUsageLocked(response.Usage, price, err)
 }
 
 func (deliveryUsageHook) Before(ctx context.Context, event *hooks.Event) error {
@@ -146,7 +179,7 @@ func (deliveryUsageHook) After(ctx context.Context, event *hooks.Event) error {
 		return lease.Store.MarkProviderUsageUnknownWithDuration(accountingCtx, lease.Lease.Delivery.DeliveryScope, lease.Lease.Delivery.ID, callID, time.Since(started).Nanoseconds())
 	}
 	actual := execution.IncurredUsage{
-		InputTokens: int64(response.Usage.PromptTokens), OutputTokens: int64(response.Usage.CompletionTokens),
+		InputTokens: int64(response.Usage.UncachedPromptTokens()), OutputTokens: int64(response.Usage.CompletionTokens),
 		CacheReadTokens: int64(response.Usage.CacheReadTokens), CacheCreationTokens: int64(response.Usage.CacheCreationTokens),
 		ProviderNanoseconds: time.Since(started).Nanoseconds(),
 	}

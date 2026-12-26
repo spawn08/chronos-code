@@ -183,6 +183,18 @@ func (t *Tracker) Reserve(sessionID, modelID string, estimatedInputTokens, maxOu
 	return id, nil
 }
 
+// ReservedPrice returns the rates pinned at admission for a pending call.
+// Task and session accounting must agree even across a catalog refresh.
+func (t *Tracker) ReservedPrice(id ReservationID) (ModelPrice, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	reserved, ok := t.reservations[id]
+	if !ok {
+		return ModelPrice{}, fmt.Errorf("%w: %d", ErrUnknownReservation, id)
+	}
+	return reserved.price, nil
+}
+
 // Reconcile replaces an outstanding reservation with the call's actual input
 // and output usage. Passing zero usage releases a reservation for a failed
 // call. Actual spend is recorded even when it exceeds the original estimate.

@@ -35,6 +35,7 @@ type taskRuntime struct {
 	budget           *execution.TaskBudget
 	usageMu          sync.Mutex
 	usage            model.Usage
+	roundUsage       bool
 	costMicrodollars int64
 	// refusesShell reports whether the security policy refuses a shell
 	// command outright; nil refuses nothing.
@@ -127,10 +128,28 @@ func (r *taskRuntime) beforeToolCall() error {
 	return r.budget.ConsumeToolCall()
 }
 
+// recordModelUsage is the SDK turn-summary fallback for agents built without
+// the budget hook. Never price a summary on top of its individual rounds.
 func (r *taskRuntime) recordModelUsage(modelID string, usage model.Usage) error {
-	tokens := int64(usage.UncachedPromptTokens() + usage.CacheCreationTokens + usage.CompletionTokens)
+	if zeroUsage(usage) {
+		return nil
+	}
+	r.usageMu.Lock()
+	defer r.usageMu.Unlock()
+	if r.roundUsage {
+		return nil
+	}
+	price, err := budget.PriceForModel(modelID)
+	return r.addUsageLocked(usage, price, err)
+}
+
+func (r *taskRuntime) addUsageLocked(usage model.Usage, price budget.ModelPrice, priceErr error) error {
+	// A delegated call may use a different cache convention. Normalize each
+	// prompt before adding it; Usage.Add assumes a single provider throughout.
+	usage.PromptTokens = usage.UncachedPromptTokens()
+	usage.CacheReadInPrompt = false
+	tokens := int64(usage.PromptTokens + usage.CacheCreationTokens + usage.CompletionTokens)
 	var cost int64
-	price, priceErr := budget.PriceForModel(modelID)
 	if priceErr == nil {
 		incurred, err := price.IncurredCost(usage)
 		if err != nil {
@@ -140,10 +159,8 @@ func (r *taskRuntime) recordModelUsage(modelID string, usage model.Usage) error 
 	} else if r.budget.Snapshot().Limits.CostMicrodollars > 0 {
 		return priceErr
 	}
-	r.usageMu.Lock()
 	r.usage.Add(usage)
 	r.costMicrodollars += cost
-	r.usageMu.Unlock()
 	return r.budget.AddUsage(tokens, cost)
 }
 
