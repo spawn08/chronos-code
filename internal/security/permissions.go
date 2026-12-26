@@ -94,7 +94,7 @@ func (c *PermissionChecker) CheckContext(ctx context.Context, toolName string, a
 		"workspace_info", "update_plan", "exit_plan_mode", "skill",
 		// Background shell control acts only on processes the shell tool
 		// already approved in this session.
-		"await_shell", "kill_shell", "read_artifact", "list_artifacts", "read_history", "discover_tools", "call_tool", "await_tool", "cancel_tool", "message_tool":
+		"await_shell", "kill_shell", "manage_context", "read_artifact", "list_artifacts", "read_history", "discover_tools", "call_tool", "await_tool", "cancel_tool", "message_tool":
 		return Auto
 	case "file_write", "shell":
 		if yolo {

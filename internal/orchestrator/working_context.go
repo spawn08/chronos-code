@@ -44,8 +44,9 @@ type workingContextHook struct {
 // can mistake this turn for a previous request. No cross-invocation cache.
 type turnPinsKey struct{}
 type turnPins struct {
-	once sync.Once
-	pins []model.Message
+	edits contextEdits
+	once  sync.Once
+	pins  []model.Message
 }
 
 func withTurnInput(ctx context.Context, message string) context.Context {
@@ -160,6 +161,13 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 			continue
 		}
 		messages = append(messages, msg)
+	}
+	if edits := requestEdits(ctx); edits != nil {
+		if files, ok := h.o.store.(storage.SessionFileStore); ok {
+			if hint := edits.project(ctx, files, messages); hint != "" {
+				live = append(live, contextTailBlock{"context-management", hint})
+			}
+		}
 	}
 	if len(mutable) > 0 {
 		live = append([]contextTailBlock{{"live-task-state", strings.Join(mutable, "\n")}}, live...)

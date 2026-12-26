@@ -113,6 +113,11 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 		},
 	}
 	a.Tools.Register(read)
+	guidance := "After compaction use read_history or list_artifacts/read_artifact. Re-read missing source even when unchanged."
+	if _, ok := a.Storage.(storage.SessionFileStore); ok && o.leanContext() {
+		a.Tools.Register(contextTool(a.Storage))
+		guidance += " On long tasks use manage_context to preview, trim or restore old outputs. Trim only when saved context justifies rewriting the cached prefix."
+	}
 	a.Tools.Register(&tool.Definition{
 		Name: "list_artifacts", Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead},
 		Description: "List the newest saved tool results for this session. Use read_artifact to recover findings after compaction. Shell logs are referenced by shell:<shell_id> from shell results.",
@@ -189,7 +194,7 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 		if prev != nil {
 			pins = prev(ctx)
 		}
-		return append(pins, model.Message{Role: model.RoleSystem, Content: "After compaction use read_history or list_artifacts/read_artifact. Re-read missing source even when unchanged."})
+		return append(pins, model.Message{Role: model.RoleSystem, Content: guidance})
 	}
 }
 
