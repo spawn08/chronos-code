@@ -163,7 +163,7 @@ func (t *Tracker) Reserve(sessionID, modelID string, estimatedInputTokens, maxOu
 	if err != nil {
 		return 0, err
 	}
-	cost, err := price.cost(estimatedInputTokens, maxOutputTokens)
+	cost, err := price.ReserveCost(estimatedInputTokens, maxOutputTokens)
 	if err != nil {
 		return 0, err
 	}
@@ -191,19 +191,15 @@ func (t *Tracker) Reconcile(id ReservationID, inputTokens, outputTokens int) err
 }
 
 // ReconcileUsage replaces an outstanding reservation with the call's actual
-// usage, applying cache-read (10%) and cache-write (125%) input pricing.
+// usage at the reserved model's per-tier cache read and write rates.
 func (t *Tracker) ReconcileUsage(id ReservationID, usage model.Usage) error {
-	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.CacheReadTokens < 0 || usage.CacheCreationTokens < 0 {
-		return fmt.Errorf("token counts must be non-negative: %+v", usage)
-	}
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	reserved, ok := t.reservations[id]
 	if !ok {
 		return fmt.Errorf("%w: %d", ErrUnknownReservation, id)
 	}
-	actual, err := reserved.price.costWithCache(usage)
+	actual, err := reserved.price.IncurredCost(usage)
 	if err != nil {
 		return err
 	}
@@ -258,8 +254,11 @@ func (p ModelPrice) cost(inputTokens, outputTokens int) (Microdollars, error) {
 		return 0, fmt.Errorf("token counts must be non-negative: input %d, output %d", inputTokens, outputTokens)
 	}
 	rates := p.ratesFor(inputTokens)
+	// Cache placement and TTL are only known after the call. A cold cache
+	// can cost more than ordinary input even with a perfect token estimate.
+	inputRate := max(rates.InputPerMillion, rates.CacheReadPerMillion, rates.CacheWritePerMillion, rates.CacheWrite1hPerMillion)
 	scaled, err := sumScaled(
-		[2]int64{int64(inputTokens), int64(rates.InputPerMillion)},
+		[2]int64{int64(inputTokens), int64(inputRate)},
 		[2]int64{int64(outputTokens), int64(rates.OutputPerMillion)},
 	)
 	if err != nil {
@@ -278,8 +277,11 @@ func (p ModelPrice) ReserveCost(inputTokens, maxOutputTokens int) (Microdollars,
 
 // IncurredCost includes cache-read and cache-creation rates for actual usage.
 func (p ModelPrice) IncurredCost(usage model.Usage) (Microdollars, error) {
-	if p.InputPerMillion <= 0 || p.OutputPerMillion <= 0 || usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.CacheReadTokens < 0 || usage.CacheCreationTokens < 0 || usage.CacheCreation1hTokens < 0 {
+	if p.InputPerMillion <= 0 || p.OutputPerMillion <= 0 {
 		return 0, ErrUnknownModel
+	}
+	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.CacheReadTokens < 0 || usage.CacheCreationTokens < 0 || usage.CacheCreation1hTokens < 0 {
+		return 0, fmt.Errorf("token counts must be non-negative: %+v", usage)
 	}
 	return p.costWithCache(usage)
 }

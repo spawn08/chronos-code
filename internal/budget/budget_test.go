@@ -190,16 +190,16 @@ func TestRecordUnpricedCountsTokensNotCost(t *testing.T) {
 }
 
 func TestReservationCapAndReconciliation(t *testing.T) {
-	tr := NewTrackerWithUSDCap(0, 500, 100)
+	tr := NewTrackerWithUSDCap(0, 500, 130)
 
-	id, err := tr.Reserve("s1", "claude-sonnet-4-6", 10, 4) // 30 + 60 = 90
+	id, err := tr.Reserve("s1", "claude-sonnet-4-6", 10, 4) // up to 60 for cold writes + 60 output
 	if err != nil {
 		t.Fatalf("Reserve() error = %v", err)
 	}
-	if got := tr.Cost("s1"); got != (SessionCost{ReservedMicrodollars: 90}) {
-		t.Fatalf("Cost() after reservation = %+v, want 90 reserved", got)
+	if got := tr.Cost("s1"); got != (SessionCost{ReservedMicrodollars: 120}) {
+		t.Fatalf("Cost() after reservation = %+v, want 120 reserved", got)
 	}
-	if _, err := tr.Reserve("s1", "claude-haiku-4-5", 11, 0); !errors.Is(err, ErrUSDBudgetExceeded) {
+	if _, err := tr.Reserve("s1", "claude-haiku-4-5", 6, 0); !errors.Is(err, ErrUSDBudgetExceeded) {
 		t.Fatalf("over-cap Reserve() error = %v, want ErrUSDBudgetExceeded", err)
 	}
 
@@ -210,7 +210,7 @@ func TestReservationCapAndReconciliation(t *testing.T) {
 	if got := tr.Cost("s1"); got != want {
 		t.Fatalf("Cost() after reconciliation = %+v, want %+v", got, want)
 	}
-	if _, err := tr.Reserve("s1", "claude-haiku-4-5", 70, 0); err != nil {
+	if _, err := tr.Reserve("s1", "claude-haiku-4-5", 50, 0); err != nil {
 		t.Fatalf("Reserve() after unused reservation released error = %v", err)
 	}
 }
@@ -527,5 +527,57 @@ func TestPriceForModelCoversObservedModels(t *testing.T) {
 		if _, err := PriceForModel(id); err != nil {
 			t.Errorf("PriceForModel(%q) = %v, want a bundled price", id, err)
 		}
+	}
+}
+
+func TestReserveCoversTieredColdCacheAndReconcilesMixedTTL(t *testing.T) {
+	const id = "claude-haiku-5-5"
+	// Above 100k, a cold one-hour write costs twice the ordinary input.
+	tr := NewTrackerWithUSDCap(0, 0, 100_001)
+	if _, err := tr.Reserve("s", id, 100_002, 0); !errors.Is(err, ErrUSDBudgetExceeded) {
+		t.Fatalf("underfunded cold cache: %v", err)
+	}
+	r, err := tr.Reserve("s", id, 100_001, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := model.Usage{PromptTokens: 100_001, CacheReadInPrompt: true, CacheReadTokens: 80_000, CacheCreationTokens: 20_000, CacheCreation1hTokens: 4_000}
+	if err := tr.ReconcileUsage(r, u); err != nil {
+		t.Fatal(err)
+	}
+	// 1*0.5 + 80000*0.05 + 16000*0.625 + 4000*1, rounded once.
+	want := SessionCost{InputTokens: 1, CacheReadTokens: 80_000, CacheCreationTokens: 20_000, SpentMicrodollars: 18_001}
+	if got := tr.Cost("s"); got != want {
+		t.Fatalf("reconciled = %+v; want %+v", got, want)
+	}
+}
+
+func TestPricingRejectsAmbiguousCacheConfiguration(t *testing.T) {
+	for _, data := range []string{
+		"models:\n  test: {input: 1, output: 2, cache_write_1hr: 3}",
+		"models:\n  test: {input: 1, output: 2, tiers: [{above: 10, input: 2, output: 4, cached_read: 1}]}",
+		"models:\n  test: {input: 1, output: 2}\n  TEST: {input: 3, output: 4}",
+	} {
+		if _, err := parsePricing([]byte(data)); err == nil {
+			t.Errorf("accepted ambiguous pricing %s", data)
+		}
+	}
+}
+
+func TestReconcileRejectsNegativeOneHourWrites(t *testing.T) {
+	tr := NewTracker(0, 0)
+	id, err := tr.Reserve("s", "claude-sonnet-4-6", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := tr.Cost("s")
+	if err := tr.ReconcileUsage(id, model.Usage{CacheCreationTokens: 10, CacheCreation1hTokens: -1}); err == nil {
+		t.Fatal("accepted negative one-hour writes")
+	}
+	if tr.Cost("s") != before {
+		t.Fatal("invalid usage changed the reservation")
+	}
+	if err := tr.Reconcile(id, 0, 0); err != nil {
+		t.Fatal(err)
 	}
 }
