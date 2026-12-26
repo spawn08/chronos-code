@@ -78,7 +78,7 @@ func RenderCatalog(available []*Skill, toolName string) (string, int) {
 		return "", 0
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "<skill_catalog>\nOptional: %s by name only if requested or a project workflow is needed.\n", toolName)
+	fmt.Fprintf(&b, "<skill_catalog>\nOnly for a requested or project-specific workflow, call %s with that skill's name.\n", toolName)
 	listed := 0
 	for _, skill := range available {
 		line := "- " + skill.Name
