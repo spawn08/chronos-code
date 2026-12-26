@@ -16,10 +16,11 @@ import (
 const deferredSchemaLimit = 20
 
 type deferredToolsHook struct {
-	core []string
+	core       []string
+	shellFirst func(context.Context) bool
 }
 
-func (h deferredToolsHook) Before(_ context.Context, evt *hooks.Event) error {
+func (h deferredToolsHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if evt == nil || evt.Type != hooks.EventModelCallBefore {
 		return nil
 	}
@@ -31,8 +32,17 @@ func (h deferredToolsHook) Before(_ context.Context, evt *hooks.Event) error {
 	for _, def := range req.Tools {
 		available[def.Function.Name] = def
 	}
-	tools := make([]model.ToolDefinition, 0, len(h.core))
-	for _, name := range h.core {
+	order := h.core
+	if _, present := available["shell"]; present && h.shellFirst != nil && h.shellFirst(ctx) {
+		order = []string{"shell", "discover_tools", "call_tool"}
+		// Project the schema, not the tool. Preserve normal policy and journaling.
+		sh := available["shell"]
+		sh.Function.Description = "Primary tool: noninteractive sh -c in the workspace. Use it directly for routine work including Git. Batch related steps. Long commands yield shell_id for await_shell."
+		sh.Function.Parameters = map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}, "required": []string{"command"}}
+		available["shell"] = sh
+	}
+	tools := make([]model.ToolDefinition, 0, len(order))
+	for _, name := range order {
 		if def, exists := available[name]; exists {
 			tools = append(tools, def)
 		}
@@ -55,13 +65,28 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 			order = append(order, name)
 		}
 	}
+	shellCore := map[string]bool{"shell": true, "discover_tools": true, "call_tool": true}
+	shellFirst := func(ctx context.Context) bool {
+		if !core["shell"] || !o.cfg.Tools.ShellFirst || !o.permissionSkip.Load() || o.PlanMode() || a.ID != o.primary || ctx.Value(childContextKey{}) != nil {
+			return false
+		}
+		sh, ok := a.Tools.Get("shell")
+		return ok && sh.Permission != tool.PermDeny && sh.Handler != nil
+	}
+	selected := func(ctx context.Context) map[string]bool {
+		if shellFirst(ctx) {
+			return shellCore
+		}
+		return core
+	}
 	a.Tools.Register(&tool.Definition{
 		Name: "discover_tools", Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead},
 		Description: "Find up to 20 specialized schemas by namespace, exact name or query. Narrow truncated results.",
 		Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"namespace": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"},
 		}},
-		Handler: func(_ context.Context, args map[string]any) (any, error) {
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			core := selected(ctx)
 			namespace, err := discoveryString(args, "namespace")
 			if err != nil {
 				return nil, err
@@ -121,7 +146,7 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 	})
 	a.Tools.Register(&tool.Definition{
 		Name: "call_tool", Permission: tool.PermAllow,
-		Description: "Run a discovered tool in order. Normal permissions apply. Cannot dispatch call_tool or discover_tools.",
+		Description: "Run a discovered tool using its exact name without a namespace prefix. Normal permissions apply.",
 		Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"name": map[string]any{"type": "string", "minLength": 1}, "arguments": map[string]any{"type": "object"},
 		}, "required": []string{"name", "arguments"}},
@@ -153,7 +178,7 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 			return result, err
 		},
 	})
-	a.Hooks = append(a.Hooks, deferredToolsHook{core: order})
+	a.Hooks = append(a.Hooks, deferredToolsHook{core: order, shellFirst: shellFirst})
 	prev := a.ContextPinsFn
 	a.ContextPinsFn = func(ctx context.Context) []model.Message {
 		var pins []model.Message
@@ -165,7 +190,7 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 		if child, _ := ctx.Value(childContextKey{}).(*childContext); child != nil {
 			return pins
 		}
-		return append(pins, model.Message{Role: model.RoleSystem, Name: "harness-tool-catalog", Content: deferredCatalog(a.Tools, core)})
+		return append(pins, model.Message{Role: model.RoleSystem, Name: "harness-tool-catalog", Content: deferredCatalog(a.Tools, selected(ctx))})
 	}
 }
 

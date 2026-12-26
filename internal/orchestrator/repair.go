@@ -17,6 +17,26 @@ import (
 	"github.com/spawn08/chronos-code/internal/verification"
 )
 
+// A missing machine-readable receipt isn't a failed check. In advisory mode
+// disclose inferred gaps rather than replaying an already completed task.
+// Explicit obligations, stale evidence and failed checks still drive repair.
+func (o *Orchestrator) reportOnlyPending(req ExecutionRequest, decision verification.Decision) bool {
+	if !o.leanContext() || !decision.Allowed || !decision.Disagreement || req.VerificationMode != verification.ModeReport || len(req.VerificationObligations) > 0 || len(decision.Obligations) == 0 {
+		return false
+	}
+	pending := false
+	for _, check := range decision.Obligations {
+		if check.Status == verification.StatusSatisfied {
+			continue
+		}
+		if check.Status != verification.StatusPending || check.Kind != verification.KindTest {
+			return false
+		}
+		pending = true
+	}
+	return pending
+}
+
 func (o *Orchestrator) repairBlocking(ctx context.Context, a *agent.Agent, sessionID string, request ExecutionRequest, classification router.Classification, runtime *taskRuntime, response *model.ChatResponse) (*model.ChatResponse, verification.Decision, execution.StopReason, error) {
 	if response != nil && response.StopReason == model.StopReasonPaused {
 		// A no-progress pause awaits the user; repairing would resume it.
@@ -53,6 +73,9 @@ func (o *Orchestrator) repairBlocking(ctx context.Context, a *agent.Agent, sessi
 	decision := assessRuntimeVerification(request, classification, runtime)
 	seen := make(map[string]struct{})
 	for decision.Disagreement {
+		if o.reportOnlyPending(request, decision) {
+			return noteUnverifiedResponse(response, decision), decision, execution.StopSuccess, nil
+		}
 		if response != nil && hasContract && !continuationAllowed(ctx, response.Content) {
 			if decision.Allowed {
 				return noteUnverifiedResponse(response, decision), decision, execution.StopSuccess, nil

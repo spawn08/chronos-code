@@ -245,6 +245,24 @@ func (o *Orchestrator) vcsChangedPaths(ctx context.Context) []string {
 	return boundStrings(result)
 }
 
+// The full digest is for recovery, not a synthetic user message on every
+// round. Surface live uncertainty and stale checks even on otherwise clean turns.
+func (r *taskRuntime) liveDigest() string {
+	if r.ledger == nil || r.claimsPath != "" {
+		return r.recoveryDigest()
+	}
+	state, err := r.ledger.State()
+	if err != nil || len(state.Uncertainties) > 0 {
+		return r.recoveryDigest()
+	}
+	for _, v := range state.Verification {
+		if !v.Current {
+			return r.recoveryDigest()
+		}
+	}
+	return strings.Join(r.claimsDigest(), "\n")
+}
+
 // recoveryDigest uses observed task versions and ledger evidence, not VCS
 // status or selected repository context, to describe resumable working state.
 func (r *taskRuntime) recoveryDigest() string {

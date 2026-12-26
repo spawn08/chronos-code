@@ -10,14 +10,14 @@ func TestRuntimeToolsEmbeddedDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Tools.Journal || !cfg.Tools.DeferredSchemas || !cfg.Tools.LeanContext || cfg.Tools.YieldMilliseconds <= 0 || cfg.Tools.MaxBackgroundTools <= 0 || cfg.Tools.UnaryOutputTokens <= 0 {
+	if !cfg.Tools.ShellFirst || !cfg.Tools.Journal || !cfg.Tools.DeferredSchemas || !cfg.Tools.LeanContext || cfg.Tools.YieldMilliseconds <= 0 || cfg.Tools.MaxBackgroundTools <= 0 || cfg.Tools.UnaryOutputTokens <= 0 {
 		t.Fatalf("recovery defaults are incomplete: %+v", cfg.Tools)
 	}
 	core := map[string]bool{}
 	for _, name := range cfg.Tools.CoreTools {
 		core[name] = true
 	}
-	for _, name := range []string{"file_read", "file_write", "shell", "read_artifact", "read_history", "await_tool", "cancel_tool", "discover_tools", "call_tool"} {
+	for _, name := range []string{"file_read", "file_write", "shell", "file_edit", "codebase_search", "skill", "discover_tools", "call_tool"} {
 		if !core[name] {
 			t.Errorf("missing core tool %s", name)
 		}
@@ -29,8 +29,8 @@ func TestRuntimeToolsOverlayDisablesFlagsExplicitly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mergeConfig(base, mustConfig(t, "tools:\n  journal: false\n  deferred_schemas: false\n  lean_context: false\n  yield_ms: 0\n"), "project")
-	if base.Tools.Journal || base.Tools.DeferredSchemas || base.Tools.LeanContext || base.Tools.YieldMilliseconds != 0 {
+	mergeConfig(base, mustConfig(t, "tools:\n  shell_first: false\n  journal: false\n  deferred_schemas: false\n  lean_context: false\n  yield_ms: 0\n"), "project")
+	if base.Tools.ShellFirst || base.Tools.Journal || base.Tools.DeferredSchemas || base.Tools.LeanContext || base.Tools.YieldMilliseconds != 0 {
 		t.Fatalf("explicit recovery opt-outs lost: %+v", base.Tools)
 	}
 	if base.Tools.MaxBackgroundTools <= 0 {

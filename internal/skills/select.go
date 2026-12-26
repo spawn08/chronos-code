@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Skills use progressive disclosure: every turn lists each available
-// skill's name and description (RenderCatalog), and the model loads a
+// Skills use progressive disclosure: each turn lists available names and
+// descriptions for custom skills (RenderCatalog), and the model loads a
 // skill's body on demand by name (Find), so it, not a keyword ranker,
 // judges relevance, and bodies cost context only when used.
 
@@ -78,13 +78,11 @@ func RenderCatalog(available []*Skill, toolName string) (string, int) {
 		return "", 0
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "<skill_catalog>\nSkills are instruction bundles for specific kinds of tasks. "+
-		"When a task clearly matches a skill's description, call %s with that skill's name and follow the returned instructions before doing the work. "+
-		"Do not load skills that do not clearly apply.\n", toolName)
+	fmt.Fprintf(&b, "<skill_catalog>\nOptional: %s by name only if requested or a project workflow is needed.\n", toolName)
 	listed := 0
 	for _, skill := range available {
 		line := "- " + skill.Name
-		if description := catalogDescription(skill); description != "" {
+		if description := catalogDescription(skill); description != "" && !strings.HasPrefix(skill.Source, "bundled:") {
 			line += ": " + description
 		}
 		if b.Len()+len(line)+len("\n</skill_catalog>") > MaxCatalogBytes {

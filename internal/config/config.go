@@ -513,6 +513,7 @@ type ToolsConfig struct {
 	// is evicted to storage and replaced with a preview (PRD P1-006).
 	CompressionThresholdTokens int      `yaml:"compression_threshold_tokens,omitempty"`
 	DeferredSchemas            bool     `yaml:"deferred_schemas,omitempty"`
+	ShellFirst                 bool     `yaml:"shell_first,omitempty"`
 	CoreTools                  []string `yaml:"core_tools,omitempty"`
 	Journal                    bool     `yaml:"journal,omitempty"`
 	YieldMilliseconds          int      `yaml:"yield_ms,omitempty"`

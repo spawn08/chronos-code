@@ -2560,7 +2560,8 @@ func (o *Orchestrator) assessStreamWithRepair(ctx context.Context, stream <-chan
 						complete(decision, pausedStopReason(ctx), nil)
 						return
 					}
-					if !decision.Disagreement {
+					if !decision.Disagreement || o.reportOnlyPending(request, decision) {
+						reportNote(decision)
 						complete(decision, execution.StopSuccess, nil)
 						return
 					}

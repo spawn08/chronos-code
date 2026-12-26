@@ -104,7 +104,7 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	}
 	var blocks []contextTailBlock
 	if runtime, ok := taskRuntimeFromContext(ctx); ok {
-		blocks = append(blocks, contextTailBlock{"task-runtime", runtime.recoveryDigest()})
+		blocks = append(blocks, contextTailBlock{"task-runtime", runtime.liveDigest()})
 	}
 	if h.o.backgroundShells != nil {
 		blocks = append(blocks, contextTailBlock{"session-shells", strings.Join(h.o.backgroundShells.RunningContext(ctx), "\n")})
@@ -130,6 +130,9 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	messages := make([]model.Message, 0, len(req.Messages)+1)
 	var mutable []string
 	for _, msg := range req.Messages {
+		if msg.Role == model.RoleTool && msg.Name == "shell" {
+			msg.Content = compactShellResult(msg.Content)
+		}
 		if msg.Name == workingContextName {
 			continue
 		}
@@ -156,6 +159,33 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	}
 	req.Messages = messages
 	return nil
+}
+
+// Only project complete foreground receipts. Preserve the original session,
+// event stream and artifact, and never hide a warning or recovery reference
+// for running, failed, truncated or unfamiliar results.
+func compactShellResult(text string) string {
+	if len(text) < 128 || text[0] != '{' || len(text) > 128<<10 {
+		return text
+	}
+	var result struct {
+		Status   string  `json:"status"`
+		Exit     *int    `json:"exit_code"`
+		Output   *string `json:"output"`
+		ID       string  `json:"shell_id"`
+		Log      string  `json:"log_path"`
+		Artifact string  `json:"artifact_id"`
+		Refs     struct {
+			ID string `json:"artifact_id"`
+		} `json:"artifact_refs"`
+		Elapsed int64 `json:"elapsed_ms"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&result) != nil || decoder.InputOffset() != int64(len(text)) || result.Status != "exited" || result.Exit == nil || *result.Exit != 0 || result.Output == nil || result.ID == "" || result.Artifact != "shell:"+result.ID || result.Refs.ID != result.Artifact {
+		return text
+	}
+	return "Exit 0\n" + *result.Output
 }
 
 func (h *workingContextHook) After(ctx context.Context, evt *hooks.Event) error {

@@ -12,12 +12,14 @@ tools:
   compression_threshold_tokens: 8000
   # Specialized schemas are discovered lazily; permissions and middleware still apply.
   deferred_schemas: true
-  core_tools: [file_read, file_write, file_edit, file_glob, file_grep, shell, await_shell, update_plan, skill, codebase_search, codebase_context, read_artifact, read_history, discover_tools, call_tool, await_tool, cancel_tool]
+  core_tools: [file_read, file_edit, file_write, shell, skill, codebase_search, discover_tools, call_tool]
+  # With explicit unattended shell approval, use shell + discovery first.
+  shell_first: true
   journal: true
   lean_context: true
   fresh_edits: true
   post_edit_diagnostics: true
-  model_profiles: true
+  model_profiles: false
   # Yield slow specialized calls without imposing an overall execution deadline.
   yield_ms: 30000
   unary_output_tokens: 4096
