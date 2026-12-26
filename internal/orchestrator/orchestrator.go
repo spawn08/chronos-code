@@ -316,7 +316,8 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	projectDir := paths.LegacyDir
 
 	sessionMgr := session.NewManager(store, dsn)
-	sessions := setupSessions(ctx, cfg, sessionMgr, agents, resumeSessionID)
+	active := selectPrimaryAgent(agents, order)
+	sessions := setupSessions(ctx, cfg, sessionMgr, agents, active, resumeSessionID)
 
 	graphStore, graphScope := setupGraph(ctx, cfg, paths.Dir, projectDir, userDir, agents)
 	orch.graphStore, orch.graphScope = graphStore, graphScope
@@ -362,7 +363,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	languageServerManager = setupLSP(root, wsInfo, agents)
 	orch.lspManager = languageServerManager
 
-	rt, routingConfig := setupRouter(ctx, cfg, projectDir, selectPrimaryAgent(agents, order))
+	rt, routingConfig := setupRouter(ctx, cfg, projectDir, active)
 	setupPricing(projectDir, userDir)
 
 	policy, err := setupSecurity(projectDir, userDir, root, store, agents, cfg.PolicyFiles...)
@@ -464,8 +465,6 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	pdWatcher, pdNotice := setupProjectDocs(ctx, cfg, root, paths.Dir, agents)
 	orch.projectDocsWatcher = pdWatcher
 	setupConversationPins(store, agents)
-
-	active := selectPrimaryAgent(agents, order)
 
 	*orch = Orchestrator{
 		agents:             agents,
@@ -957,15 +956,10 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	return reservation.tracker.ReconcileUsage(reservation.id, usage)
 }
 
-// setupSessions establishes a persistent session id per agent (PRD P2-001).
-// If resumeSessionID is non-empty, it is used verbatim for every agent.
-// Otherwise, when cfg.Session.AutoResume is set, the agent's most recent
-// session is reused (giving ChatWithSession a full event ledger to
-// reconstruct from); if neither applies, a fresh session id is generated.
-// Failures are logged as warnings and fall back to an in-memory
-// (never-persisted-to-the-index) id so the agent still works without
-// resumability.
-func setupSessions(ctx context.Context, cfg *config.Config, mgr *session.Manager, agents map[string]*agent.Agent, resumeSessionID string) map[string]string {
+// Bind IDs up front for tool and broker contexts, but only persist the primary
+// session at startup. ChatWithSession and ChatStreamWithSession create a missing
+// specialist session on first use. Explicit resume still binds the requested ID.
+func setupSessions(ctx context.Context, cfg *config.Config, mgr *session.Manager, agents map[string]*agent.Agent, primary, resumeSessionID string) map[string]string {
 	sessions := make(map[string]string, len(agents))
 	for id, a := range agents {
 		sid := resumeSessionID
@@ -977,8 +971,10 @@ func setupSessions(ctx context.Context, cfg *config.Config, mgr *session.Manager
 		if sid == "" {
 			sid = session.NewSessionID()
 		}
-		if err := mgr.Ensure(ctx, sid, a.ID); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: ensure session for %s: %v\n", a.ID, err)
+		if id == primary {
+			if err := mgr.Ensure(ctx, sid, a.ID); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: ensure session for %s: %v\n", a.ID, err)
+			}
 		}
 		sessions[id] = sid
 	}
@@ -4276,7 +4272,14 @@ func openStorage(cfg *config.Config) (storage.Storage, string, error) {
 				return nil, "", fmt.Errorf("create storage dir %s: %w", dir, err)
 			}
 		}
-		store, err := sqlite.New(dsn)
+		// Use the append-oriented journal only for managed local databases.
+		// Preserve the plain path for callers, and never rewrite custom DSNs.
+		connection := dsn
+		if dsn == filepath.Join(paths.Dir, "sessions.db") && cfg.SessionsDBOverride == "" &&
+			(configuredDSN == "" || configuredDSN == filepath.Join(config.ConfigDirName, "sessions.db")) && !strings.Contains(dsn, "?") {
+			connection += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+		}
+		store, err := sqlite.New(connection)
 		if err != nil {
 			return nil, "", fmt.Errorf("sqlite: %w", err)
 		}

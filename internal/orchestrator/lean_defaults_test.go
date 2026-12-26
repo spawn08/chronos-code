@@ -34,6 +34,9 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 	if _, err := o.MemoryStore().Add(memory.CategoryProject, "unrelated nebula note"); err != nil {
 		t.Fatal(err)
 	}
+	if sessions, err := o.sessionMgr.List(ctx, "coder", 10, 0); err != nil || len(sessions) != 0 {
+		t.Fatalf("unused coder sessions: %v, %v", sessions, err)
+	}
 	provider := &skillContextTestProvider{}
 	ctx = agent.WithModelProvider(ctx, provider)
 	if _, err = o.Execute(ctx, ExecutionRequest{Message: "Explain the project layout without edits."}); err != nil {
@@ -62,5 +65,14 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 	}
 	if len(names) > 17 || len(schemas) > 13000 || len(names) == 0 {
 		t.Fatalf("unexpected default schema footprint")
+	}
+	if err := o.SwitchAgent("coder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Execute(ctx, ExecutionRequest{Message: "Explain this repository."}); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err := o.sessionMgr.List(ctx, "coder", 10, 0); err != nil || len(sessions) != 1 || sessions[0].ID != o.CurrentSessionID() {
+		t.Fatalf("first coder session: %v, %v", sessions, err)
 	}
 }

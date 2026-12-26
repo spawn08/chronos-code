@@ -272,6 +272,19 @@ func TestRuntimeStorageCLIAndNewResolveSameDefault(t *testing.T) {
 	if !strings.HasPrefix(dsn, filepath.Join(home, "projects")) {
 		t.Fatalf("default remains project-local: %s", dsn)
 	}
+	checkMode := func(path, want string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var mode string
+		if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != want {
+			t.Fatalf("journal mode %q, want %q: %v", mode, want, err)
+		}
+	}
+	checkMode(dsn, "wal")
 	if _, err := store.GetSession(ctx, "legacy-session"); err != nil {
 		t.Fatalf("CLI lost legacy session: %v", err)
 	}
@@ -298,6 +311,7 @@ func TestRuntimeStorageCLIAndNewResolveSameDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer explicit.Close()
+	checkMode(explicitDSN, "delete")
 	if explicitDSN != legacyPath {
 		t.Fatalf("explicit path redirected: %s", explicitDSN)
 	}

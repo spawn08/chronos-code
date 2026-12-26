@@ -51,14 +51,14 @@ func TestSetupSessionsStartupSelection(t *testing.T) {
 	agents := map[string]*agent.Agent{"coder": {ID: "coder"}}
 
 	t.Run("ordinary startup creates fresh session", func(t *testing.T) {
-		got := setupSessions(ctx, &config.Config{}, mgr, agents, "")["coder"]
+		got := setupSessions(ctx, &config.Config{}, mgr, agents, "coder", "")["coder"]
 		if got == "" || got == "existing-session" {
 			t.Fatalf("session = %q, want a fresh session", got)
 		}
 	})
 
 	t.Run("explicit resume wins", func(t *testing.T) {
-		got := setupSessions(ctx, &config.Config{}, mgr, agents, "existing-session")["coder"]
+		got := setupSessions(ctx, &config.Config{}, mgr, agents, "coder", "existing-session")["coder"]
 		if got != "existing-session" {
 			t.Fatalf("session = %q, want explicit existing-session", got)
 		}
@@ -69,7 +69,7 @@ func TestSetupSessionsStartupSelection(t *testing.T) {
 		if err != nil || latest == nil {
 			t.Fatalf("Latest() = %+v, %v", latest, err)
 		}
-		got := setupSessions(ctx, &config.Config{Session: config.SessionConfig{AutoResume: true}}, mgr, agents, "")["coder"]
+		got := setupSessions(ctx, &config.Config{Session: config.SessionConfig{AutoResume: true}}, mgr, agents, "coder", "")["coder"]
 		if got != latest.ID {
 			t.Fatalf("session = %q, want latest %q", got, latest.ID)
 		}
