@@ -186,3 +186,32 @@ jobs:
         with:
           name: eval-report
           path: chronos-code/benchmark/eval/report.md
+
+  windows-shell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: chronos-code
+      - name: Read pinned Chronos revision
+        id: chronos
+        shell: pwsh
+        run: |
+          $revision = (Get-Content -Raw chronos-code/release/chronos.version).Trim()
+          if ($revision -notmatch '^[0-9a-f]{40}$') { throw 'Invalid revision' }
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        with:
+          repository: spawn08/chronos
+          ref: ${{ steps.chronos.outputs.revision }}
+          path: chronos
+          token: ${{ secrets.CHRONOS_CHECKOUT_TOKEN || secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: chronos-code/go.mod
+          cache-dependency-path: chronos-code/go.sum
+      - name: Test Windows interpreters, shell policy, hooks, and jobs
+        working-directory: chronos-code
+        shell: pwsh
+        run: |
+          go test ./indexer/hostshell ./internal/security -count=1 -run 'Test(Windows|WorkspaceShell|BackgroundShellLifecycle|ConcurrentAwaits|UserHook|HookRunner)'

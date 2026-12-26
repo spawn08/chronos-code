@@ -6,13 +6,13 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos/engine/tool"
 	"github.com/spawn08/chronos/storage"
 )
@@ -49,7 +49,7 @@ type backgroundShell struct {
 	command   string
 	dir       string
 	logPath   string
-	cmd       *exec.Cmd
+	cmd       *hostshell.Cmd
 	started   time.Time
 	output    *shellOutput
 	done      chan struct{}
@@ -140,9 +140,8 @@ func (b *BackgroundShells) start(ctx context.Context, command, dir string, yield
 	out := &shellOutput{file: file, lastByte: time.Now()}
 	// The process outlives this call, so it is not bound to the request
 	// context; kill_shell and Close end it.
-	cmd := exec.Command("sh", "-c", command)
+	cmd := hostshell.Command(command)
 	cmd.Dir = dir
-	configureProcessGroup(cmd)
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		file.Close()
@@ -276,7 +275,7 @@ func (b *BackgroundShells) kill(ctx context.Context, id string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	killProcessGroup(sh.cmd)
+	sh.cmd.Kill()
 	select {
 	case <-sh.done:
 	case <-time.After(5 * time.Second):
@@ -323,7 +322,7 @@ func (b *BackgroundShells) Close() {
 	b.shells = map[string]*backgroundShell{}
 	b.mu.Unlock()
 	for _, sh := range shells {
-		killProcessGroup(sh.cmd)
+		sh.cmd.Kill()
 	}
 }
 
@@ -387,7 +386,7 @@ func NewAwaitShellTool(shells *BackgroundShells) *tool.Definition {
 func NewKillShellTool(shells *BackgroundShells) *tool.Definition {
 	return &tool.Definition{
 		Name:        "kill_shell",
-		Description: "Stop a background shell started by shell (its whole process group). Use it for a hung command or a server or watcher you no longer need. Returns the final output.",
+		Description: "Stop a background shell started by shell (its whole process tree). Use it for a hung command or a server or watcher you no longer need. Returns the final output.",
 		Permission:  tool.PermAllow,
 		Effects:     []tool.Effect{tool.EffectProcessExecution},
 		Parameters: map[string]any{

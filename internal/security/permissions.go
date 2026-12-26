@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/spawn08/chronos/engine/tool/builtins"
@@ -62,12 +63,16 @@ func (c *PermissionChecker) CheckContext(ctx context.Context, toolName string, a
 		}
 		command, _ := args["command"].(string)
 		analysis := analyzeShellCommand(command)
+		confirm := analysis.ambiguous
 		for _, segment := range analysis.segments {
 			if matchesAnyRegex(c.policy.neverAllow, segment) {
 				return Deny
 			}
+			if runtime.GOOS == "windows" && matchesAnyRegex(c.policy.confirm, segment) {
+				confirm = true
+			}
 		}
-		if analysis.ambiguous {
+		if confirm {
 			return Confirm
 		}
 		if !c.guard.shellCommandAllowed(command) {
@@ -177,7 +182,11 @@ func analyzeShellCommand(command string) shellAnalysis {
 	}
 	interpreterSegments, interpreter := interpretedSegments(command)
 	segments = append(segments, interpreterSegments...)
-	return shellAnalysis{segments: segments, ambiguous: compound || quote != 0 || escaped || interpreter}
+	analysis := shellAnalysis{segments: segments, ambiguous: compound || quote != 0 || escaped || interpreter}
+	if runtime.GOOS == "windows" {
+		analysis.includeWindowsSyntax(command)
+	}
+	return analysis
 }
 
 func nextRune(value []rune, start int, target rune) int {

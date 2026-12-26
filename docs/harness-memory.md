@@ -192,11 +192,13 @@ hooks:
       timeout_ms: 2000
 ```
 
-Supply the referenced scripts yourself. Hooks run through `/bin/sh -c` from
-the canonical workspace root. Supported placeholders are `tool_name`,
+Supply the referenced scripts yourself. Hooks run from the canonical workspace
+root using `/bin/sh -c` on Unix. On Windows write native commands for `pwsh`,
+Windows PowerShell or `cmd` (in preference order). PowerShell substitutions
+are decoded as data. The `cmd` fallback rejects placeholders it cannot safely
+represent, including JSON with embedded quotes. Supported placeholders are `tool_name`,
 `tool_args`, `tool_output`, `session_id`, `agent_id`, and `user_message`.
-Tool arguments/output are JSON; substitutions are shell-word quoted by the
-runner. Use only placeholders relevant to the selected hook point. This is an
+Tool arguments/output are JSON; substitutions are passed as literal arguments. Use only placeholders relevant to the selected hook point. This is an
 argument-template interface, not a JSON-stdin protocol.
 
 Names must be unique within each hook point, and timeouts must be 1–300,000 ms.

@@ -107,7 +107,7 @@ func TestShellWorkingDirOutsideWorkspaceAsksAndRuns(t *testing.T) {
 	workspace, outside, _ := outsideFixture(t)
 	policy := &Policy{ReadablePaths: []string{"."}, WritablePaths: []string{"."}}
 	guard := NewGuard(policy, workspace, nil)
-	args := map[string]any{"command": "pwd", "working_dir": outside}
+	args := map[string]any{"command": testWorkingDirectory(), "working_dir": outside}
 
 	if err := guard.Before(context.Background(), toolEvent("shell", args)); err == nil {
 		t.Fatal("outside working_dir must be blocked without approval")

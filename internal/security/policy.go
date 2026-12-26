@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -478,6 +479,12 @@ func compilePatterns(field string, patterns []string) ([]*regexp.Regexp, error) 
 	compiled := make([]*regexp.Regexp, 0, len(patterns))
 	for i, pattern := range patterns {
 		re, err := regexp.Compile(pattern)
+		// Windows command names are case insensitive. Keep the original
+		// restrictive match too (e.g. negated classes), and never widen
+		// auto_allow or the executable allowlist.
+		if err == nil && runtime.GOOS == "windows" && (field == "shell.confirm" || field == "shell.never_allow") {
+			re, err = regexp.Compile("(?:" + pattern + ")|(?i:" + pattern + ")")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("security: invalid %s[%d] regex: %w", field, i, err)
 		}

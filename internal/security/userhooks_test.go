@@ -10,25 +10,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos-code/internal/config"
 )
 
 func TestUserHookExpansionIsInjectionSafe(t *testing.T) {
-	for _, command := range []string{
-		"printf '%s' {{user_message}}",
-		"printf '%s' '{{user_message}}'",
-		`printf '%s' "{{user_message}}"`,
-	} {
+	for _, word := range []string{"{{user_message}}", "'{{user_message}}'", `"{{user_message}}"`} {
+		command := nativeTestCommand("printf '%s' ", "Write-Output ", "echo ") + word
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
 			marker := filepath.Join(root, "injected")
 			value := "$(touch " + marker + "); hello'; printf bad"
+			if hostshell.Name() != "sh" {
+				value = "héllo ’ ' \" ` $(New-Item injected) & echo bad >injected | %TEMP%"
+			}
 
 			result, err := ExecuteHook(context.Background(), root, config.HookDef{
 				Name:      "safe",
 				Command:   command,
-				TimeoutMs: 1000,
+				TimeoutMs: 10000,
 			}, map[string]any{"user_message": value})
+			if hostshell.Name() == "cmd" && errors.Is(err, ErrHookTemplate) {
+				return // unsafe cmd substitutions fail before spawn
+			}
 			if err != nil {
 				t.Fatalf("ExecuteHook: %v", err)
 			}
@@ -45,12 +49,15 @@ func TestUserHookExpansionIsInjectionSafe(t *testing.T) {
 func TestUserHookStructuredPlaceholdersAreJSON(t *testing.T) {
 	result, err := ExecuteHook(context.Background(), t.TempDir(), config.HookDef{
 		Name:      "json",
-		Command:   "printf '%s\\n%s' {{tool_args}} {{tool_output}}",
-		TimeoutMs: 1000,
+		Command:   nativeTestCommand("printf '%s\\n%s' {{tool_args}} {{tool_output}}", "Write-Output {{tool_args}}; Write-Output {{tool_output}}", "echo {{tool_args}} {{tool_output}}"),
+		TimeoutMs: 10000,
 	}, map[string]any{
 		"tool_args":   map[string]any{"path": "a'b", "force": true},
 		"tool_output": []any{"ok", 2},
 	})
+	if hostshell.Name() == "cmd" && errors.Is(err, ErrHookTemplate) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("ExecuteHook: %v", err)
 	}
@@ -64,7 +71,7 @@ func TestUserHookUnknownPlaceholderFailsClearly(t *testing.T) {
 	result, err := ExecuteHook(context.Background(), t.TempDir(), config.HookDef{
 		Name:      "unknown",
 		Command:   "printf '%s' {{not_supported}}",
-		TimeoutMs: 1000,
+		TimeoutMs: 10000,
 	}, nil)
 	if !errors.Is(err, ErrHookTemplate) || !strings.Contains(err.Error(), `unknown placeholder "not_supported"`) {
 		t.Fatalf("error = %v, want unknown template placeholder", err)
@@ -82,11 +89,14 @@ func TestHookRunnerUsesCanonicalWorkspace(t *testing.T) {
 	}
 	link := filepath.Join(parent, "link")
 	if err := os.Symlink(root, link); err != nil {
+		if hostshell.Name() != "sh" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
 		t.Fatalf("symlink: %v", err)
 	}
 
 	result, err := ExecuteHook(context.Background(), link, config.HookDef{
-		Name: "pwd", Command: "pwd", TimeoutMs: 1000,
+		Name: "pwd", Command: testWorkingDirectory(), TimeoutMs: 10000,
 	}, nil)
 	if err != nil {
 		t.Fatalf("ExecuteHook: %v", err)
@@ -103,7 +113,7 @@ func TestHookRunnerUsesCanonicalWorkspace(t *testing.T) {
 func TestHookRunnerDistinguishesFailures(t *testing.T) {
 	t.Run("nonzero", func(t *testing.T) {
 		result, err := ExecuteHook(context.Background(), t.TempDir(), config.HookDef{
-			Name: "fail", Command: "printf denied >&2; exit 7", TimeoutMs: 1000,
+			Name: "fail", Command: nativeTestCommand("printf denied >&2; exit 7", "[Console]::Error.Write('denied'); exit 7", "echo denied>&2 & exit /b 7"), TimeoutMs: 10000,
 		}, nil)
 		if !errors.Is(err, ErrHookExit) || result.Status != HookExitedNonZero || result.ExitCode != 7 {
 			t.Fatalf("result = %#v, error = %v", result, err)
@@ -116,7 +126,7 @@ func TestHookRunnerDistinguishesFailures(t *testing.T) {
 	t.Run("timeout", func(t *testing.T) {
 		started := time.Now()
 		result, err := ExecuteHook(context.Background(), t.TempDir(), config.HookDef{
-			Name: "slow", Command: "sleep 5", TimeoutMs: 30,
+			Name: "slow", Command: nativeTestCommand("sleep 5", "Start-Sleep 5", "ping -n 6 127.0.0.1 >nul"), TimeoutMs: 30,
 		}, nil)
 		if !errors.Is(err, ErrHookTimeout) || result.Status != HookTimedOut {
 			t.Fatalf("result = %#v, error = %v", result, err)
@@ -130,7 +140,7 @@ func TestHookRunnerDistinguishesFailures(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		result, err := ExecuteHook(ctx, t.TempDir(), config.HookDef{
-			Name: "canceled", Command: "sleep 5", TimeoutMs: 1000,
+			Name: "canceled", Command: nativeTestCommand("sleep 5", "Start-Sleep 5", "ping -n 6 127.0.0.1 >nul"), TimeoutMs: 10000,
 		}, nil)
 		if !errors.Is(err, ErrHookCanceled) || result.Status != HookCanceled {
 			t.Fatalf("result = %#v, error = %v", result, err)
@@ -147,7 +157,7 @@ func TestHookRunnerDistinguishesFailures(t *testing.T) {
 			t.Fatalf("remove workspace: %v", err)
 		}
 		result, err := runner.Run(context.Background(), config.HookDef{
-			Name: "spawn", Command: ":", TimeoutMs: 1000,
+			Name: "spawn", Command: ":", TimeoutMs: 10000,
 		}, nil)
 		if !errors.Is(err, ErrHookSpawn) || result.Status != HookSpawnError {
 			t.Fatalf("result = %#v, error = %v", result, err)
@@ -158,7 +168,9 @@ func TestHookRunnerDistinguishesFailures(t *testing.T) {
 func TestHookRunnerBoundsStdoutAndStderr(t *testing.T) {
 	command := "i=0; while [ $i -lt 510 ]; do printf 'out-%s\\n' \"$i\"; printf 'err-%s\\n' \"$i\" >&2; i=$((i+1)); done"
 	result, err := ExecuteHook(context.Background(), t.TempDir(), config.HookDef{
-		Name: "bounded", Command: command, TimeoutMs: 2000,
+		Name: "bounded", Command: nativeTestCommand(command,
+			`0..509 | ForEach-Object { [Console]::WriteLine("out-$_"); [Console]::Error.WriteLine("err-$_") }`,
+			`for /L %i in (0,1,509) do @(echo out-%i&echo err-%i>&2)`), TimeoutMs: 10000,
 	}, nil)
 	if err != nil {
 		t.Fatalf("ExecuteHook: %v", err)

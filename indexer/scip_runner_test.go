@@ -2,12 +2,14 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos-code/indexer/scip"
 	"github.com/spawn08/chronos-code/indexer/scip/sciptest"
 )
@@ -126,6 +128,27 @@ func TestSCIPImportsDiscoveredIndex(t *testing.T) {
 	}
 }
 
+func scipCopyCommand(prebuilt, started string) string {
+	var prefix string
+	switch hostshell.Name() {
+	case "sh":
+		if started != "" {
+			prefix = "touch '" + started + "'; sleep 1; "
+		}
+		return prefix + "cp '" + prebuilt + "' web/out.scip"
+	case "cmd":
+		if started != "" {
+			prefix = `type nul >"` + started + `" & ping -n 2 127.0.0.1 >nul & `
+		}
+		return prefix + `copy /y "` + prebuilt + `" web\out.scip`
+	default:
+		if started != "" {
+			prefix = "New-Item -ItemType File -Path '" + strings.ReplaceAll(started, "'", "''") + "'; Start-Sleep 1; "
+		}
+		return prefix + "Copy-Item -LiteralPath '" + strings.ReplaceAll(prebuilt, "'", "''") + "' web/out.scip"
+	}
+}
+
 func TestSCIPCommandRunIsGatedExactly(t *testing.T) {
 	root, dir, prebuilt := scipWorkspace(t)
 	// lib.ts is newer than any index could be: the check for indexes built
@@ -133,7 +156,7 @@ func TestSCIPCommandRunIsGatedExactly(t *testing.T) {
 	future := time.Now().Add(time.Hour)
 	_ = os.Chtimes(filepath.Join(root, "web", "lib.ts"), future, future)
 	e := openSCIP(t, Options{Root: root, Dir: dir, SCIPPoll: time.Hour, SCIPQuiet: 50 * time.Millisecond,
-		SCIPSources: []SCIPSource{{Index: "web/out.scip", Command: "cp '" + prebuilt + "' web/out.scip"}}})
+		SCIPSources: []SCIPSource{{Index: "web/out.scip", Command: scipCopyCommand(prebuilt, "")}}})
 	ctx := context.Background()
 	if _, err := e.Reconcile(ctx); err != nil {
 		t.Fatal(err)
@@ -172,7 +195,7 @@ func TestSCIPEditsDuringARunAreNotBlocked(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
 	e := openSCIP(t, Options{Root: root, Dir: dir, SCIPPoll: time.Hour, SCIPQuiet: time.Hour,
 		SCIPSources: []SCIPSource{{Index: "web/out.scip",
-			Command: "touch '" + started + "'; sleep 1; cp '" + prebuilt + "' web/out.scip"}}})
+			Command: scipCopyCommand(prebuilt, started)}}})
 	ctx := context.Background()
 	if _, err := e.Reconcile(ctx); err != nil {
 		t.Fatal(err)
@@ -215,10 +238,33 @@ func TestSCIPEditsDuringARunAreNotBlocked(t *testing.T) {
 	}
 }
 
+func scipSlowCommand() string {
+	switch hostshell.Name() {
+	case "sh":
+		return "sleep 30"
+	case "cmd":
+		return "ping -n 31 127.0.0.1 >nul"
+	default:
+		return "Start-Sleep 30"
+	}
+}
+
+func TestSCIPCommandTimeout(t *testing.T) {
+	root, dir, _ := scipWorkspace(t)
+	e := openSCIP(t, Options{Root: root, Dir: dir, SCIPPoll: time.Hour, SCIPQuiet: time.Hour,
+		SCIPTimeout: 100 * time.Millisecond, SCIPSources: []SCIPSource{{Index: "out.scip", Command: scipSlowCommand()}}})
+	if _, err := e.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RunSCIP(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunSCIP: %v", err)
+	}
+}
+
 func TestSCIPCloseStopsARun(t *testing.T) {
 	root, dir, _ := scipWorkspace(t)
 	e := openSCIP(t, Options{Root: root, Dir: dir, SCIPPoll: time.Hour, SCIPQuiet: time.Hour,
-		SCIPSources: []SCIPSource{{Index: "out.scip", Command: "sleep 30"}}})
+		SCIPSources: []SCIPSource{{Index: "out.scip", Command: scipSlowCommand()}}})
 	ctx := context.Background()
 	if _, err := e.Reconcile(ctx); err != nil {
 		t.Fatal(err)
@@ -239,14 +285,21 @@ func TestSCIPCloseStopsARun(t *testing.T) {
 }
 
 func TestSCIPFailingCommandIsReported(t *testing.T) {
+	command := "echo boom >&2; exit 3"
+	switch hostshell.Name() {
+	case "cmd":
+		command = "echo boom >&2 & exit /b 3"
+	case "powershell", "pwsh":
+		command = "[Console]::Error.WriteLine('boom'); exit 3"
+	}
 	root, dir, _ := scipWorkspace(t)
 	e := openSCIP(t, Options{Root: root, Dir: dir, SCIPPoll: time.Hour, SCIPQuiet: time.Hour,
-		SCIPSources: []SCIPSource{{Index: "out.scip", Command: "echo boom >&2; exit 3"}}})
+		SCIPSources: []SCIPSource{{Index: "out.scip", Command: command}}})
 	ctx := context.Background()
 	if _, err := e.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RunSCIP(ctx); err == nil || !strings.Contains(err.Error(), "boom") {
+	if err := e.RunSCIP(ctx); err == nil || !strings.Contains(err.Error(), "boom") || !strings.Contains(err.Error(), "exit status 3") {
 		t.Fatalf("run: %v", err)
 	}
 	if st := e.SCIPStatus(); !strings.Contains(st.LastError, "boom") || st.State != SCIPReady {

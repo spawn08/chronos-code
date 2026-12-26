@@ -24,7 +24,7 @@ func TestBackgroundShellLifecycle(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"fast command returns its result", func(t *testing.T) {
-			out, err := sh.Handler(ctx, map[string]any{"command": "echo hi; exit 3"})
+			out, err := sh.Handler(ctx, map[string]any{"command": nativeTestCommand("echo hi; exit 3", "Write-Output hi; exit 3", "echo hi & exit /b 3")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -34,7 +34,10 @@ func TestBackgroundShellLifecycle(t *testing.T) {
 			}
 		}},
 		{"slow command is backgrounded, not killed, then awaited by pattern and exit", func(t *testing.T) {
-			out, err := sh.Handler(ctx, map[string]any{"command": "echo start; sleep 1; echo READY; sleep 1; echo done", "block_until_ms": 100.0})
+			out, err := sh.Handler(ctx, map[string]any{"command": nativeTestCommand(
+				"echo start; sleep 1; echo READY; sleep 1; echo done",
+				"Write-Output start; Start-Sleep 1; Write-Output READY; Start-Sleep 1; Write-Output done",
+				"echo start & ping -n 2 127.0.0.1 >nul & echo READY & ping -n 2 127.0.0.1 >nul & echo done"), "block_until_ms": 100.0})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,7 +71,7 @@ func TestBackgroundShellLifecycle(t *testing.T) {
 			}
 		}},
 		{"kill stops a hung command", func(t *testing.T) {
-			out, _ := sh.Handler(ctx, map[string]any{"command": "sleep 60", "block_until_ms": 0.0})
+			out, _ := sh.Handler(ctx, map[string]any{"command": nativeTestCommand("sleep 60", "Start-Sleep 60", "ping -n 61 127.0.0.1 >nul"), "block_until_ms": 0.0})
 			id := out.(map[string]any)["shell_id"].(string)
 			if lines := shells.Running("s1"); len(lines) != 1 || !strings.Contains(lines[0], id) {
 				t.Fatalf("Running = %v", lines)
@@ -83,7 +86,7 @@ func TestBackgroundShellLifecycle(t *testing.T) {
 			}
 		}},
 		{"other sessions cannot see a shell", func(t *testing.T) {
-			out, _ := sh.Handler(ctx, map[string]any{"command": "sleep 5", "block_until_ms": 0.0})
+			out, _ := sh.Handler(ctx, map[string]any{"command": nativeTestCommand("sleep 5", "Start-Sleep 5", "ping -n 6 127.0.0.1 >nul"), "block_until_ms": 0.0})
 			id := out.(map[string]any)["shell_id"].(string)
 			other := storage.WithSession(context.Background(), "s2")
 			if _, err := await.Handler(other, map[string]any{"shell_id": id, "timeout_ms": 1000.0}); err == nil {
@@ -113,7 +116,10 @@ func TestConcurrentAwaitsReturnOutputOnce(t *testing.T) {
 	defer shells.Close()
 	sh := NewBackgroundShellTool(t.TempDir(), time.Minute, nil, shells)
 	await := NewAwaitShellTool(shells)
-	out, err := sh.Handler(ctx, map[string]any{"command": "for i in 1 2 3 4 5; do echo line$i; sleep 0.1; done", "block_until_ms": 0.0})
+	out, err := sh.Handler(ctx, map[string]any{"command": nativeTestCommand(
+		"for i in 1 2 3 4 5; do echo line$i; sleep 0.1; done",
+		`1..5 | ForEach-Object { Write-Output "line$_"; Start-Sleep -Milliseconds 100 }`,
+		`for %i in (1 2 3 4 5) do @echo line%i`), "block_until_ms": 0.0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +142,7 @@ func TestConcurrentAwaitsReturnOutputOnce(t *testing.T) {
 	if rest != nil {
 		combined += rest.(map[string]any)["output"].(string)
 	}
+	combined = strings.ReplaceAll(combined, "\r\n", "\n")
 	for i := 1; i <= 5; i++ {
 		if n := strings.Count(combined, fmt.Sprintf("line%d\n", i)); n != 1 {
 			t.Errorf("line%d returned %d times in %q", i, n, combined)

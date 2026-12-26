@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos-code/indexer/precise"
 	"github.com/spawn08/chronos-code/indexer/scip"
 	"github.com/spawn08/chronos-code/indexer/store"
@@ -51,7 +51,7 @@ type SCIPSource struct {
 	// relative to when its project root is not inside Root, and Command's
 	// working directory. "" is the root.
 	Dir string
-	// Command, if set, is run with sh -c in the background to (re)write
+	// Command, if set, runs in the host shell in the background to (re)write
 	// Index. Empty imports Index as it is.
 	Command string
 }
@@ -419,15 +419,14 @@ func (r *scipRunner) runCommand(ctx context.Context, s scipSource) error {
 	start := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "sh", "-c", s.Command)
+	cmd := hostshell.Command(s.Command)
 	cmd.Dir = filepath.Join(r.e.opts.Root, filepath.FromSlash(s.dir))
-	// Killing sh on cancel can leave its children holding the output pipes;
-	// bound how long Wait blocks on them so Close stays prompt.
+	// Bound the wait even if a detached process holds an output pipe.
 	cmd.WaitDelay = 2 * time.Second
 	var out tailBuffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	r.e.opts.Logf("indexer: scip: running %q", s.Command)
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(cctx); err != nil {
 		return fmt.Errorf("scip: %q: %w: %s", s.Command, err, strings.TrimSpace(out.String()))
 	}
 	written, ok := stampOf(s.index)

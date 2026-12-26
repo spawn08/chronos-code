@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos-code/internal/config"
 	"github.com/spawn08/chronos/engine/tool"
 )
@@ -109,6 +111,10 @@ func ExpandTemplate(command string, vars map[string]any) (string, error) {
 		return command, nil
 	}
 
+	if name := hostshell.Name(); name != "sh" {
+		return expandWindowsTemplate(name, command, vars, matches)
+	}
+
 	var expanded strings.Builder
 	state := shellState{}
 	position := 0
@@ -141,6 +147,48 @@ func ExpandTemplate(command string, vars map[string]any) (string, error) {
 			expanded.WriteString(quoted)
 		}
 		position = match[1]
+	}
+	expanded.WriteString(command[position:])
+	return expanded.String(), nil
+}
+
+// PowerShell accepts $() both as an argument and in expandable strings.
+// Only base64 data enters the script, even for smart quotes, newlines, and
+// nested expressions. Single-quoted placeholders must occupy a whole string.
+func expandWindowsTemplate(shell, command string, vars map[string]any, matches [][]int) (string, error) {
+	var expanded strings.Builder
+	position := 0
+	for _, match := range matches {
+		name := strings.TrimSpace(command[match[2]:match[3]])
+		value, err := hookPlaceholderValue(name, vars)
+		if err != nil {
+			return "", err
+		}
+		start, end := match[0], match[1]
+		if start > position && end < len(command) && command[start-1] == command[end] &&
+			(command[end] == '\'' || command[end] == '"') {
+			start--
+			end++
+		}
+		expanded.WriteString(command[position:start])
+		if shell == "cmd" {
+			// cmd re-parses expansions and has no general literal quoting for
+			// arbitrary JSON or shell metacharacters. Fail closed rather than
+			// changing the value or allowing data to become another command.
+			if strings.ContainsAny(value, "\x00\r\n\"%^!&|<>()") || strings.HasSuffix(value, `\`) ||
+				(start > 0 && command[start-1] != ' ') || (end < len(command) && command[end] != ' ') {
+				return "", fmt.Errorf("%w: unsafe cmd placeholder %q; use PowerShell", ErrHookTemplate, name)
+			}
+			expanded.WriteString(`"` + value + `"`)
+		} else {
+			if start > 0 && command[start-1] == '`' {
+				return "", fmt.Errorf("%w: placeholder %q cannot follow a PowerShell escape", ErrHookTemplate, name)
+			}
+			expanded.WriteString(`$([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('`)
+			expanded.WriteString(base64.StdEncoding.EncodeToString([]byte(value)))
+			expanded.WriteString(`')))`)
+		}
+		position = end
 	}
 	expanded.WriteString(command[position:])
 	return expanded.String(), nil
@@ -220,7 +268,7 @@ func quoteShellWord(value string) string {
 }
 
 // Run expands and executes def with its configured timeout. The shell is the
-// host's POSIX shell; no runtime or interpreter is installed by the runner.
+// native host shell; no runtime or interpreter is installed by the runner.
 func (r *HookRunner) Run(ctx context.Context, def config.HookDef, vars map[string]any) (HookResult, error) {
 	result := HookResult{ExitCode: -1}
 	if err := tool.RequireEffects(ctx, tool.EffectProcessExecution); err != nil {
@@ -238,12 +286,12 @@ func (r *HookRunner) Run(ctx context.Context, def config.HookDef, vars map[strin
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(def.TimeoutMs)*time.Millisecond)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
+	cmd := hostshell.HookCommand(command)
 	cmd.Dir = r.root
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = hookWaitDelay
-	err = cmd.Run()
+	err = cmd.Run(runCtx)
 	result.Stdout = stdout.Snapshot()
 	result.Stderr = stderr.Snapshot()
 

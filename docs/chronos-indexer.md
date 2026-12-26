@@ -1734,7 +1734,8 @@ selects by argument count, was right more often (below).
 and configured sources are checked every 5 s (`SCIPPoll`) and imported
 together when one is written, rewritten or removed; a reopened index whose
 index files are unchanged imports nothing (`state.json` next to the facts).
-A source with a command runs it with `sh -c` in its directory when its
+A source with a command runs it in its directory using the host shell
+(`sh` on Unix; `pwsh`, Windows PowerShell or `cmd` on Windows) when its
 index is missing, or when files with the extensions its index describes
 changed since the last run, once indexing has been quiet for 30 s
 (`SCIPQuiet`), one job at a time, bounded by `SCIPTimeout` (30 min).

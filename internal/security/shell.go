@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"time"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos/engine/tool"
 	"github.com/spawn08/chronos/engine/tool/builtins"
 )
@@ -33,14 +35,13 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 	if timeout <= 0 {
 		timeout = defaultSandboxTimeout
 	}
-	description := "Execute a shell command in the workspace and return stdout/stderr."
+	description := "Run noninteractive " + hostshell.Name() + " in working_dir or the workspace; cd does not persist. " + hostshell.Guidance()
 	properties := map[string]any{
 		"command":     map[string]any{"type": "string"},
 		"working_dir": map[string]any{"type": "string"},
 	}
 	if shells != nil {
-		description = "Run noninteractive sh -c in working_dir or the workspace; cd does not persist. " +
-			"Background jobs return shell_id: await_shell to wait (optionally for a pattern), kill_shell to stop. Never poll with sleep. " +
+		description += " Background jobs return shell_id: await_shell to wait (optionally for a pattern), kill_shell to stop. Never poll with sleep. " +
 			"Returns the last 30 KiB; full output in log_path."
 		properties["block_until_ms"] = map[string]any{
 			"type":        "integer",
@@ -52,6 +53,8 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 			"type":        "string",
 			"description": "5-10 words on what the command does, shown to the user",
 		}
+	} else {
+		description += " Returns stdout, stderr and exit_code."
 	}
 	return &tool.Definition{
 		Name:        "shell",
@@ -88,7 +91,7 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 				if err != nil {
 					return nil, fmt.Errorf("shell: sandbox working directory: %w", err)
 				}
-				sandbox.Container.WorkingDir = filepath.Join("/workspace", relative)
+				sandbox.Container.WorkingDir = path.Join("/workspace", filepath.ToSlash(relative))
 				result, err := sandbox.Container.Execute(ctx, "/bin/sh", []string{"-c", command}, timeout)
 				if err != nil {
 					return nil, fmt.Errorf("shell: sandbox execution: %w", err)
@@ -104,25 +107,20 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 			}
 			runCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			cmd := exec.Command("sh", "-c", command)
+			cmd := hostshell.Command(command)
 			cmd.Dir = dir
-			configureProcessGroup(cmd)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			if err := cmd.Start(); err != nil {
-				return nil, fmt.Errorf("shell: %w", err)
+			waitErr := cmd.Run(runCtx)
+			if waitErr != nil && cmd.Process == nil {
+				return nil, fmt.Errorf("shell: %w", waitErr)
 			}
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			var waitErr error
-			select {
-			case waitErr = <-done:
-			case <-runCtx.Done():
-				killProcessGroup(cmd)
-				waitErr = <-done
-				return map[string]any{"stdout": stdout.String(), "stderr": stderr.String(), "exit_code": exitCode(waitErr)}, fmt.Errorf("shell: %w", runCtx.Err())
+			result := map[string]any{"stdout": stdout.String(), "stderr": stderr.String(), "exit_code": exitCode(waitErr)}
+			var exitErr *exec.ExitError
+			if waitErr != nil && !errors.As(waitErr, &exitErr) {
+				return result, fmt.Errorf("shell: %w", waitErr)
 			}
-			return map[string]any{"stdout": stdout.String(), "stderr": stderr.String(), "exit_code": exitCode(waitErr)}, nil
+			return result, nil
 		},
 	}
 }
