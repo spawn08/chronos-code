@@ -197,12 +197,8 @@ func (s *DeliveryStore) ReconcileUsage(ctx context.Context, scope DeliveryScope,
 	return usage, nil
 }
 
-// MarkUsageUnknown retains the reservation when a provider may have billed but
+// MarkUsageUnknownWithDuration retains the reservation when a provider may have billed but
 // no trustworthy usage was returned. A capped delivery cannot admit more work.
-func (s *DeliveryStore) MarkUsageUnknown(ctx context.Context, scope DeliveryScope, id DeliveryID, callID string) error {
-	return s.MarkUsageUnknownWithDuration(ctx, scope, id, callID, 0)
-}
-
 func (s *DeliveryStore) MarkUsageUnknownWithDuration(ctx context.Context, scope DeliveryScope, id DeliveryID, callID string, activeNanoseconds int64) error {
 	return s.markUsageUnknownWithDurations(ctx, scope, id, callID, activeNanoseconds, 0)
 }
@@ -232,7 +228,7 @@ func (s *DeliveryStore) markUsageUnknownWithDurations(ctx context.Context, scope
 }
 
 // CancelUnusedReservation is only valid when the host knows no provider call
-// was sent; uncertain requests must use MarkUsageUnknown instead.
+// was sent; uncertain requests must use MarkUsageUnknownWithDuration instead.
 func (s *DeliveryStore) CancelUnusedReservation(ctx context.Context, scope DeliveryScope, id DeliveryID, callID string) error {
 	if err := validateDeliveryRef(scope, id); err != nil || callID == "" {
 		return ErrInvalidDelivery

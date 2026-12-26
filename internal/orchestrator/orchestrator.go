@@ -91,7 +91,6 @@ type Orchestrator struct {
 	memory             *memory.Store
 	workspace          *workspace.Info
 	actBuf             *activation.Buffer
-	attBudget          *attention.Budgeter
 	teams              map[string]*team.Team
 	projectDocsWatcher *projectdocs.Watcher
 	backgroundShells   *security.BackgroundShells
@@ -129,7 +128,6 @@ type Orchestrator struct {
 	mcpTimeout         time.Duration
 	mcpRuntimes        []*mcpdiscover.Runtime
 	mcpWatcher         *mcpdiscover.Watcher
-	mcpDiscovery       mcpdiscover.Snapshot
 	mcpMu              sync.Mutex
 	mcpClosed          bool
 	capabilities       RuntimeCapabilityManifest
@@ -486,7 +484,6 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		memory:             memStore,
 		workspace:          wsInfo,
 		actBuf:             actBuf,
-		attBudget:          attBudget,
 		teams:              teams,
 		projectDocsWatcher: pdWatcher,
 		projectDocsNotice:  pdNotice,
@@ -505,7 +502,6 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		mcpFactory:         mcpPool.NewClient,
 		mcpTimeout:         mcpdiscover.DefaultConnectTimeout,
 		mcpRuntimes:        mcpRuntimes,
-		mcpDiscovery:       discovered,
 		capabilities:       capabilityManifest,
 	}
 	if cfg.PrimaryModelSelected() {
@@ -3520,19 +3516,6 @@ func (o *Orchestrator) MCPStatuses() []mcpdiscover.ServerStatus {
 	return out
 }
 
-func (o *Orchestrator) MCPSourceStatuses() []mcpdiscover.SourceStatus {
-	o.mcpMu.Lock()
-	defer o.mcpMu.Unlock()
-	statuses := append([]mcpdiscover.SourceStatus(nil), o.mcpDiscovery.Sources...)
-	for i := range statuses {
-		statuses[i].Servers = append([]mcp.ServerConfig(nil), statuses[i].Servers...)
-		for j := range statuses[i].Servers {
-			statuses[i].Servers[j].Args = append([]string(nil), statuses[i].Servers[j].Args...)
-		}
-	}
-	return statuses
-}
-
 func (o *Orchestrator) ConnectMCP(ctx context.Context, name string) (mcpdiscover.ServerStatus, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -3793,7 +3776,6 @@ func (o *Orchestrator) reloadMCPDiscovery(snapshot mcpdiscover.Snapshot) {
 	if o.mcpClosed {
 		return
 	}
-	o.mcpDiscovery = snapshot
 	for i, id := range sortedAgentIDs(o.agents) {
 		if i >= len(o.mcpRuntimes) || o.mcpRuntimes[i] == nil {
 			continue
@@ -3833,12 +3815,6 @@ func (o *Orchestrator) GetAgent(id string) (*agent.Agent, bool) {
 
 func (o *Orchestrator) Store() storage.Storage {
 	return o.store
-}
-
-// GraphStore returns the code graph backend, or nil if the index could not
-// be opened at startup.
-func (o *Orchestrator) GraphStore() graph.Backend {
-	return o.graphStore
 }
 
 // SessionManager returns the session lifecycle manager (PRD P2-001), used by
@@ -3989,16 +3965,6 @@ func (o *Orchestrator) currentUSDBudget() *budget.Tracker {
 // detection failed.
 func (o *Orchestrator) Workspace() *workspace.Info {
 	return o.workspace
-}
-
-// ActivationBuffer returns the spreading activation buffer (PRD P3-007).
-func (o *Orchestrator) ActivationBuffer() *activation.Buffer {
-	return o.actBuf
-}
-
-// AttentionBudgeter returns the attention budgeter (PRD P3-008).
-func (o *Orchestrator) AttentionBudgeter() *attention.Budgeter {
-	return o.attBudget
 }
 
 // Teams returns all built teams (PRD P4-001).

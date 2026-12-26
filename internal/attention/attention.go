@@ -182,12 +182,6 @@ func (b *Budgeter) CurrentWeight(sessionID string) float64 {
 	return recs[len(recs)-1].Weight
 }
 
-// WeightForTool returns the attention weight for the given tool name and
-// arguments.
-func (b *Budgeter) WeightForTool(toolName string, args map[string]any) float64 {
-	return Weight(Classify(toolName, args))
-}
-
 // CategoryDistribution returns the count of tool calls per category for the
 // given session, useful for diagnostics.
 func (b *Budgeter) CategoryDistribution(sessionID string) map[Category]int {
