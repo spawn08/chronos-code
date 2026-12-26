@@ -71,7 +71,12 @@ func (o *Orchestrator) completionNudge(ctx context.Context, a *agent.Agent, sess
 		return ""
 	}
 	open := o.taskPlans.openItemsForTask(ctx, sessionID)
-	phrase := handBackPhrase(finalText)
+	// An example, quotation or optional follow-up in a final answer is not
+	// an instruction to execute another turn. Use structured work state instead.
+	phrase := ""
+	if !o.agentLed() {
+		phrase = handBackPhrase(finalText)
+	}
 	if len(open) == 0 && phrase == "" {
 		return ""
 	}

@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1036,22 +1035,25 @@ func setupWorkspace(root string, agents map[string]*agent.Agent) *workspace.Info
 	info, err := workspace.Detect(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: detect workspace: %v\n", err)
-		return nil
 	}
 	for _, a := range agents {
-		a.Tools.Register(workspace.Tool(info))
+		if info != nil {
+			a.Tools.Register(workspace.Tool(info))
+		}
 		previous := a.ContextPinsFn
 		a.ContextPinsFn = func(ctx context.Context) []model.Message {
 			var pins []model.Message
 			if previous != nil {
 				pins = append(pins, previous(ctx)...)
 			}
-			selected, detectErr := workspace.ForContext(ctx, info)
-			if detectErr != nil {
-				return pins
+			// Basic environment facts must survive failed indexing or detection.
+			dir := builtins.WorkspaceRoot(ctx, root)
+			var languages []string
+			if selected, detectErr := workspace.ForContext(ctx, info); detectErr == nil {
+				dir, languages = selected.Root, selected.Languages
 			}
-			content := selected.PromptBanner() + "\n" + environmentLine(selected.Root, time.Now()) + modelLine(requestModelProvider(ctx, a))
-			return append(pins, model.Message{Role: model.RoleSystem, Content: content})
+			content := environmentLine(ctx, dir, languages, time.Now()) + modelLine(requestModelProvider(ctx, a))
+			return append(pins, model.Message{Role: model.RoleSystem, Name: "harness-environment", Content: content})
 		}
 	}
 	return info
@@ -1065,13 +1067,6 @@ func modelLine(provider model.Provider) string {
 		return ""
 	}
 	return fmt.Sprintf("\nModel: this request is served by %s (provider %s); state this when asked which model you are.", provider.Model(), provider.Name())
-}
-
-// environmentLine gives the model facts it otherwise guesses: the date (for
-// versions and deadlines), the platform (for shell syntax) and whether git
-// commands such as `git diff` can work in the workspace.
-func environmentLine(root string, now time.Time) string {
-	return fmt.Sprintf("Environment: date=%s os=%s/%s git_repository=%t.", now.Format("2006-01-02"), goruntime.GOOS, goruntime.GOARCH, insideGitWorktree(root))
 }
 
 const maxPinnedLSPDiagnostics = 5
@@ -2010,7 +2005,7 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 	if agentID == "" {
 		agentID = o.active
 		o.recordRoute(classification, agentID)
-		if o.router != nil {
+		if o.router != nil && !o.agentLed() {
 			routeIntent, routeSpecialist, routeMatched = o.router.ClassifyWithFallback(ctx, request.Message)
 			if _, ok := o.agents[routeSpecialist]; !ok {
 				routeMatched = false
@@ -2145,7 +2140,7 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 		}
 	}
 	if !request.BoundedContext && !hasIntent {
-		if hint := formatRoutingHint(agentID, routeIntent, routeSpecialist, routeMatched, ppdDecision); hint != "" {
+		if hint := o.workflowHint(agentID, routeIntent, routeSpecialist, routeMatched, ppdDecision); hint != "" {
 			if o.leanContext() {
 				ctx = context.WithValue(ctx, routingContextKey{}, hint)
 			} else {
@@ -2696,19 +2691,19 @@ func assessRuntimeVerification(request ExecutionRequest, classification router.C
 }
 
 func insideGitWorktree(root string) bool {
-	if root == "" {
-		return true
-	}
-	for dir := root; ; {
+	return root == "" || gitRoot(root) != ""
+}
+
+func gitRoot(root string) string {
+	for dir := root; dir != ""; dir = filepath.Dir(dir) {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return true
+			return dir
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return false
+		if filepath.Dir(dir) == dir {
+			break
 		}
-		dir = parent
 	}
+	return ""
 }
 
 // Chat preserves the blocking public API while delegating to Execute.
@@ -2795,6 +2790,22 @@ func selectPrimaryAgent(agents map[string]*agent.Agent, order []string) string {
 		return order[0]
 	}
 	return ""
+}
+
+func (o *Orchestrator) agentLed() bool {
+	return o.cfg != nil && o.cfg.Router.AgentLed
+}
+
+// Shadow decisions remain observable, but a classifier or file count is not
+// a request to delegate. Keep explicit and operator-enforced planning intact.
+func (o *Orchestrator) workflowHint(agentID, intent, specialist string, matched bool, ppd *router.PPDDecision) string {
+	if o.agentLed() {
+		matched = false
+		if ppd == nil || (ppd.Action != router.PPDActionDelegate && ppd.Reason != "explicit_ppd") {
+			return ""
+		}
+	}
+	return formatRoutingHint(agentID, intent, specialist, matched, ppd)
 }
 
 func formatRoutingHint(agentID, intent, specialist string, matched bool, ppd *router.PPDDecision) string {

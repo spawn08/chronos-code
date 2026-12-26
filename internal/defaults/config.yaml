@@ -34,6 +34,9 @@ memory:
 
 router:
   enabled: true
+  # Skip speculative delegation hints and prose-driven continuation calls.
+  # Explicit planning, unfinished plan items and check failures still apply.
+  agent_led: true
   # Used only by /think auto or --thinking auto.
   adaptive_effort:
     low: low

@@ -114,6 +114,10 @@ Keep keys out of committed files. In order of preference:
 
 `chronos-code whoami` shows which credential is being used. `chronos-code logout <provider>` removes a stored one.
 
+## Workflow decisions
+
+`router.agent_led` defaults to `true`. The active agent decides when to plan and when to call a specialist. Set it to `false` to restore advisory routing hints and follow-up prompts triggered by final-answer wording. This is independent of `/plan on`, approvals and automatic reasoning effort.
+
 ## Thinking
 
 Let supported models (Claude, OpenAI reasoning models) think before answering. This helps on hard problems, but uses more tokens:

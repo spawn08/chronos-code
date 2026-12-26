@@ -7,6 +7,10 @@ description: Follow one turn from your prompt through context selection, tool ca
 
 You ask for a change. The model proposes the next action. Chronos Code checks whether that action is allowed, runs it, and sends the result back to the model. This can happen many times in one **turn**. Open `/inspect` to see the calls and their results.
 
+The first model request includes the working directory, OS and architecture, shell syntax, date and enclosing Git checkout when present. The agent can choose commands without first running a platform probe. Mandatory Linux sandboxes report their own shell and `/workspace` instead of the host interpreter.
+
+By default the active agent chooses how to investigate, plan and delegate. Mentioning several files alone doesn't ask it to call a planner. Explicit planning requests, tool permissions, unfinished plan checks and verification still apply.
+
 ## Follow a fix
 
 Here's a worked example from [Getting Started](./getting-started). The exact calls depend on your model, files and settings. Try the commands in the last column in the **interactive app**.

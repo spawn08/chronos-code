@@ -11,8 +11,7 @@ meta:
 # Router configuration
 router:
   description: |
-    The router runs on every user message. It classifies intent for model
-    selection and an advisory specialist hint. It does not replace Chronos
+    With agent_led disabled, the intent classifier suggests a specialist. It does not replace Chronos
     Code as the conversation partner. The optional fallback classifier uses
     the configured model with a tight token budget.
   model:
@@ -92,8 +91,8 @@ model_routing:
 # The legacy-named ppd section. A PPD directive tells the primary agent to run
 # a rolling plan: planner frontier, update_plan, per-step verification,
 # re-plan. Shadow mode (default) gives the directive to explicit requests
-# ("/ppd" or "PPD" in the message) and only an advisory hint to requests that
-# name several files or packages. Enabled mode gives the directive to every
+# ("/ppd" or "PPD" in the message); unsolicited hints require agent_led: false.
+# Enabled mode gives the directive to every
 # qualifying request. "disabled" skips the policy.
 ppd:
   version: "v1"
