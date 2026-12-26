@@ -37,7 +37,36 @@ type workingContextHook struct {
 	blocks map[string]map[string]string
 }
 
-// Transient recall is rebuilt as a per-call tail, not stored in user text.
+// The SDK asks for standing pins before it persists the latest user message.
+// Share that exact snapshot with subsequent model hooks: querying history again
+// can mistake this turn for a previous request. No cross-invocation cache.
+type turnPinsKey struct{}
+type turnPins struct {
+	once sync.Once
+	pins []model.Message
+}
+
+func withTurnInput(ctx context.Context, message string) context.Context {
+	ctx = context.WithValue(ctx, messageKey{}, message)
+	return context.WithValue(ctx, turnPinsKey{}, new(turnPins))
+}
+
+// Snapshot only the pin sources. Task state, background work, and scoped
+// rules are still evaluated at every model call, outside this function.
+func snapshotPins(load func(context.Context) []model.Message) func(context.Context) []model.Message {
+	return func(ctx context.Context) []model.Message {
+		if load == nil {
+			return nil
+		}
+		state, _ := ctx.Value(turnPinsKey{}).(*turnPins)
+		if state == nil {
+			return load(ctx)
+		}
+		state.once.Do(func() { state.pins = load(ctx) })
+		return state.pins
+	}
+}
+
 func (o *Orchestrator) installWorkingContext(a *agent.Agent) {
 	if a == nil {
 		return
@@ -46,11 +75,8 @@ func (o *Orchestrator) installWorkingContext(a *agent.Agent) {
 		a.Hooks = append(a.Hooks, &workingContextHook{o: o, hashes: map[string][sha256.Size]byte{}})
 		return
 	}
-	original := a.ContextPinsFn
+	original := snapshotPins(a.ContextPinsFn)
 	a.ContextPinsFn = func(ctx context.Context) []model.Message {
-		if original == nil {
-			return nil
-		}
 		var standing []model.Message
 		for _, pin := range original(ctx) {
 			if !pin.TurnScoped {

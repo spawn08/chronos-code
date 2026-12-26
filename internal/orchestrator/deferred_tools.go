@@ -160,7 +160,12 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 		if prev != nil {
 			pins = append(pins, prev(ctx)...)
 		}
-		return append(pins, model.Message{Role: model.RoleSystem, TurnScoped: true, Content: deferredCatalog(a.Tools, core)})
+		// Stable for this registry. Keep discovery out of repeated uncached
+		// recall and out of dynamic children that expose grants directly.
+		if child, _ := ctx.Value(childContextKey{}).(*childContext); child != nil {
+			return pins
+		}
+		return append(pins, model.Message{Role: model.RoleSystem, Name: "harness-tool-catalog", Content: deferredCatalog(a.Tools, core)})
 	}
 }
 

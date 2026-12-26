@@ -2781,7 +2781,7 @@ func (o *Orchestrator) turnContext(ctx context.Context, message string) context.
 }
 
 func (o *Orchestrator) turnContextFor(ctx context.Context, message, agentID, sessionID string) context.Context {
-	ctx = context.WithValue(ctx, messageKey{}, message)
+	ctx = withTurnInput(ctx, message)
 	maxModelCalls := 0
 	if o.cfg != nil {
 		maxModelCalls = o.cfg.Session.MaxModelCallsPerTurn

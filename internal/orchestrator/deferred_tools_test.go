@@ -89,7 +89,7 @@ func TestDeferredDiscoveryBoundedAndExplicitErrors(t *testing.T) {
 		t.Fatalf("exact discovery %v %v", out, err)
 	}
 	pins := a.ContextPinsFn(context.Background())
-	if !pins[len(pins)-1].TurnScoped || !strings.Contains(pins[len(pins)-1].Content, "30 available, 1 unavailable") {
+	if pins[len(pins)-1].TurnScoped || pins[len(pins)-1].Name != "harness-tool-catalog" || !strings.Contains(pins[len(pins)-1].Content, "30 available, 1 unavailable") {
 		t.Fatalf("catalog: %v", pins)
 	}
 }

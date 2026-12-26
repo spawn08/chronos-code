@@ -95,3 +95,37 @@ func TestWorkingContextPreservesScopedInstructionBytes(t *testing.T) {
 		t.Fatal("context pressure silently removed delivered rules")
 	}
 }
+
+func TestRecallSnapshotIsLocalToOneTurnAndNotTheLiveState(t *testing.T) {
+	a := pipelineAgent(t)
+	loads := 0
+	a.ContextPinsFn = func(ctx context.Context) []model.Message {
+		loads++
+		return []model.Message{{Role: model.RoleSystem, Content: "standing"}, {Role: model.RoleSystem, TurnScoped: true, Content: ctx.Value(messageKey{}).(string)}}
+	}
+	o := &Orchestrator{cfg: &config.Config{Tools: config.ToolsConfig{LeanContext: true}}}
+	o.installWorkingContext(a)
+	run := func(ctx context.Context, query string) {
+		t.Helper()
+		if got := a.ContextPinsFn(ctx); len(got) != 1 || got[0].Content != "standing" {
+			t.Fatal(got)
+		}
+		for _, state := range []string{"live-one", "live-two", "live-three"} {
+			req := &model.ChatRequest{Messages: []model.Message{{Role: model.RoleUser, Content: "latest"}, {Role: model.RoleUser, Uncached: true, Content: state}}}
+			if err := a.Hooks.Before(ctx, &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}); err != nil {
+				t.Fatal(err)
+			}
+			if len(req.Messages) != 2 || !strings.Contains(req.Messages[1].Content, query) || !strings.Contains(req.Messages[1].Content, state) {
+				t.Fatalf("wrong recall or stale state: %v", req.Messages)
+			}
+		}
+	}
+	parent := o.turnContextFor(t.Context(), "parent topic", "parent", "session")
+	run(parent, "parent topic")
+	run(withTurnInput(parent, "child topic"), "child topic")
+	run(parent, "parent topic")
+	run(o.turnContextFor(parent, "next topic", "parent", "session"), "next topic")
+	if loads != 3 {
+		t.Fatalf("pin sources ran %d times for three invocations", loads)
+	}
+}
