@@ -49,7 +49,7 @@ func fakeToolModel(t *testing.T, toolRounds int, failWith int, toolName, toolArg
 		w.Header().Set("Content-Type", "text/event-stream")
 		if toolRounds < 0 || n <= toolRounds {
 			fmt.Fprintf(w, "data: {\"id\":\"r%d\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_%d\",\"type\":\"function\",\"function\":{\"name\":%q,\"arguments\":%s}}]},\"finish_reason\":\"tool_calls\"}]}\n\n", n, n, toolName, quotedArgs)
-			fmt.Fprintf(w, "data: {\"id\":\"r%d\",\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":2}}\n\n", n)
+			fmt.Fprintf(w, "data: {\"id\":\"r%d\",\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":8},\"completion_tokens\":2}}\n\n", n)
 		} else {
 			fmt.Fprintf(w, "data: {\"id\":\"r%d\",\"choices\":[{\"delta\":{\"content\":\"all \"}}]}\n\n", n)
 			fmt.Fprintf(w, "data: {\"id\":\"r%d\",\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n", n)
@@ -174,8 +174,14 @@ func TestRunStreamJSONToolCallGolden(t *testing.T) {
 	for _, usage := range envelope.UsageByModel {
 		total += usage.PromptTokens
 	}
-	if total == 0 {
-		t.Fatalf("usage_by_model empty: %+v", envelope.UsageByModel)
+	usageEvents := 0
+	for _, event := range events {
+		if event.Type == execution.EventUsage {
+			usageEvents++
+		}
+	}
+	if total != 23 || envelope.Usage.PromptTokens != total || envelope.Usage.CacheReadTokens != 8 || usageEvents != 2 {
+		t.Fatalf("expected separate usage per round and non-overlapping totals: %+v, %+v, events %v", envelope.UsageByModel, envelope.Usage, types)
 	}
 }
 

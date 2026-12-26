@@ -52,7 +52,25 @@ func (h deliveryBudgetHook) Before(ctx context.Context, event *hooks.Event) erro
 func (h deliveryBudgetHook) After(ctx context.Context, event *hooks.Event) error {
 	// Read the pinned rates before session reconciliation consumes them.
 	// Always unwind both reservations, including when a task limit trips.
-	return errors.Join(recordTaskRound(ctx, event), h.usage.After(ctx, event), h.session.After(ctx, event))
+	err := errors.Join(recordTaskRound(ctx, event), h.usage.After(ctx, event), h.session.After(ctx, event))
+	// Observers may write to a slow stream. Settle both reservations first.
+	observe, _ := ctx.Value(modelUsageObserverKey{}).(func(string, model.Usage))
+	if observe != nil && event.Type == hooks.EventModelCallAfter && event.Error == nil {
+		req, _ := event.Input.(*model.ChatRequest)
+		response, _ := event.Output.(*model.ChatResponse)
+		if req != nil && response != nil {
+			observe(req.Model, response.Usage)
+		}
+	}
+	return err
+}
+
+type modelUsageObserverKey struct{}
+
+// WithModelUsageObserver reports each successful provider round, including
+// delegated calls. The observer must be safe for concurrent use.
+func WithModelUsageObserver(ctx context.Context, observe func(string, model.Usage)) context.Context {
+	return context.WithValue(ctx, modelUsageObserverKey{}, observe)
 }
 
 func recordTaskRound(ctx context.Context, event *hooks.Event) error {
