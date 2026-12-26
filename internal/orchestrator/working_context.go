@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -129,6 +130,7 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	}
 	messages := make([]model.Message, 0, len(req.Messages)+1)
 	var mutable []string
+	var scoped []model.Message
 	for _, msg := range req.Messages {
 		if msg.Role == model.RoleTool && msg.Name == "shell" {
 			msg.Content = compactShellResult(msg.Content)
@@ -138,7 +140,7 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 		}
 		if msg.Name == "harness-scoped-rules" {
 			// Rule delivery gates file access; its bytes must reach the model intact.
-			messages = append(messages, msg)
+			scoped = append(scoped, msg)
 			continue
 		}
 		if msg.Uncached {
@@ -155,8 +157,22 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 		return err
 	}
 	if text != "" {
-		messages = append(messages, model.Message{Role: model.RoleUser, Name: workingContextName, TurnScoped: true, Uncached: true, Content: text})
+		scoped = append(scoped, model.Message{Role: model.RoleUser, Name: workingContextName, TurnScoped: true, Uncached: true, Content: text})
 	}
+	// Anchor active project instructions and their annotations at the live
+	// user boundary. Appending them after each new result breaks the previous
+	// request prefix. They are still rebuilt every round; changed rules must
+	// invalidate the prefix. Never insert between a tool call and its result.
+	at := len(messages)
+	if len(scoped) > 0 && scoped[0].Name == "harness-scoped-rules" {
+		for i := len(messages) - 1; i >= 0; i-- {
+			if rawUserMessage(messages[i]) {
+				at = i + 1
+				break
+			}
+		}
+	}
+	messages = slices.Insert(messages, at, scoped...)
 	req.Messages = messages
 	return nil
 }

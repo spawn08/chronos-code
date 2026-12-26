@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -128,4 +129,41 @@ func TestRecallSnapshotIsLocalToOneTurnAndNotTheLiveState(t *testing.T) {
 	if loads != 3 {
 		t.Fatalf("pin sources ran %d times for three invocations", loads)
 	}
+}
+
+func TestProjectContextKeepsModelPrefixAcrossToolRounds(t *testing.T) {
+	a := pipelineAgent(t)
+	o := &Orchestrator{cfg: &config.Config{Tools: config.ToolsConfig{LeanContext: true}}}
+	o.installWorkingContext(a)
+	ctx := context.WithValue(t.Context(), routingContextKey{}, "advisory, not evidence")
+	history := []model.Message{{Role: model.RoleUser, Content: "old task"}, {Role: model.RoleAssistant, Content: "done"}, {Role: model.RoleUser, Content: "live request"}}
+	exchange := []model.Message{
+		{Role: model.RoleAssistant, ToolCalls: []model.ToolCall{{ID: "x", Name: "file_read", Arguments: `{"path":"main.go"}`}}},
+		{Role: model.RoleTool, ToolCallID: "x", Name: "file_read", Content: "contents"},
+	}
+	project := func(rules string, extra ...model.Message) []model.Message {
+		t.Helper()
+		req := &model.ChatRequest{Messages: append(append([]model.Message{}, history...), extra...)}
+		req.Messages = append(req.Messages, model.Message{Role: model.RoleUser, Name: "harness-scoped-rules", Content: rules, TurnScoped: true, Uncached: true})
+		if err := a.Hooks.Before(ctx, &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}); err != nil {
+			t.Fatal(err)
+		}
+		return req.Messages
+	}
+	before := project("original rules")
+	after := project("original rules", exchange...)
+	if len(before) != len(history)+2 || len(after) != len(before)+len(exchange) || !reflect.DeepEqual(before, after[:len(before)]) || !reflect.DeepEqual(exchange, after[len(before):]) {
+		t.Fatalf("prefix or tool group changed: %v then %v", before, after)
+	}
+	changed := project("changed rules", exchange...)
+	if changed[len(history)].Content != "changed rules" || !changed[len(history)].TurnScoped {
+		t.Fatal("project instructions went stale or escaped the turn")
+	}
+	trimmed, _ := trimMessages(model.NewTokenCounter("gpt-4o"), changed, 0, 1)
+	for _, msg := range trimmed {
+		if msg.Name == "harness-scoped-rules" && msg.Content == "changed rules" {
+			return
+		}
+	}
+	t.Fatal("lost changed scope under context pressure")
 }
