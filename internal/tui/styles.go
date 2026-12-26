@@ -21,21 +21,22 @@ func (s terminalStyle) Width(width int) terminalStyle {
 	return s
 }
 
+// Use terminal palette slots for UI ink so both light and dark profiles keep
+// their own contrast. Only literal code has a dedicated background.
 var (
-	colorPrimary  = lipgloss.Color("#FFA46B")
-	colorAccent   = lipgloss.Color("#FFB486")
-	colorAgent    = lipgloss.Color("#60D9BD")
-	colorUser     = lipgloss.Color("#88C8FF")
-	colorTool     = lipgloss.Color("#C6A5F5")
-	colorError    = lipgloss.Color("#FF818B")
-	colorDim      = lipgloss.Color("#99A6BD")
-	colorSubtle   = lipgloss.Color("#506079")
-	colorText     = lipgloss.Color("#E5EBF6")
-	colorAdded    = lipgloss.Color("#60D9BD")
-	colorRemoved  = lipgloss.Color("#FF818B")
-	colorCodeBg   = lipgloss.Color("#1C2432")
-	colorCodeFg   = lipgloss.Color("#F2BD88")
-	colorChromeBg = lipgloss.Color("#202538")
+	colorPrimary = lipgloss.Color("6")
+	colorAccent  = lipgloss.Color("5")
+	colorAgent   = colorPrimary
+	colorUser    = lipgloss.Color("4")
+	colorTool    = colorAccent
+	colorError   = lipgloss.Color("1")
+	colorDim     = lipgloss.Color("8")
+	colorSubtle  = colorDim
+	colorText    = lipgloss.Color("#E5EBF6")
+	colorAdded   = lipgloss.Color("2")
+	colorRemoved = colorError
+	colorCodeBg  = lipgloss.Color("#1C2432")
+	colorCodeFg  = lipgloss.Color("#F2BD88")
 )
 
 var (
@@ -45,6 +46,8 @@ var (
 	styleError      = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorError))
 	styleDim        = newTerminalStyle(lipgloss.NewStyle().Foreground(colorDim))
 
+	// The warm accent is shared with the prompt in docs/assets/logo.svg.
+	styleLogoAccent = newTerminalStyle(lipgloss.NewStyle().Foreground(lipgloss.Color("#EB6C36")))
 	styleHeader     = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorPrimary))
 	styleBold       = newTerminalStyle(lipgloss.NewStyle().Bold(true))
 	styleItalic     = newTerminalStyle(lipgloss.NewStyle().Italic(true))
@@ -58,38 +61,27 @@ var (
 	styleDiffRemoved = newTerminalStyle(lipgloss.NewStyle().Foreground(colorRemoved))
 
 	styleInputBox = newTerminalStyle(lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.NormalBorder(), true, false).
 			BorderForeground(colorSubtle).
 			Padding(0, 1))
 	styleModal = newTerminalStyle(lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.NormalBorder(), true, false).
 			BorderForeground(colorPrimary).
-			Padding(1, 2))
+			Padding(0, 2))
 	styleApprovalModal = newTerminalStyle(lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
+				Border(lipgloss.NormalBorder(), true, false).
 				BorderForeground(colorPrimary).
 				Padding(0, 1))
 
-	styleHeaderBar = newTerminalStyle(lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colorText).
-			Background(colorChromeBg))
-	styleStatusLeft = newTerminalStyle(lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colorAgent).
-			Background(colorChromeBg))
-	styleStatusRight = newTerminalStyle(lipgloss.NewStyle().
-				Foreground(colorDim).
-				Background(colorChromeBg))
-	styleStatusFill = newTerminalStyle(lipgloss.NewStyle().
-			Background(colorChromeBg))
-
-	styleSeparator = newTerminalStyle(lipgloss.NewStyle().Foreground(colorSubtle))
-	styleKeyHint   = newTerminalStyle(lipgloss.NewStyle().Foreground(colorDim))
-
-	styleStatusModel    = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Background(colorChromeBg))
-	styleStatusSub      = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorTool).Background(colorChromeBg))
-	styleStatusHookOK   = newTerminalStyle(lipgloss.NewStyle().Foreground(colorDim).Background(colorChromeBg))
-	styleStatusWarning  = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#F5C577")).Background(colorChromeBg))
-	styleStatusHookFail = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorError).Background(colorChromeBg))
+	styleHeaderBar      = styleBold
+	styleStatusLeft     = styleAgentName
+	styleStatusRight    = styleDim
+	styleStatusFill     = newTerminalStyle(lipgloss.NewStyle())
+	styleSeparator      = newTerminalStyle(lipgloss.NewStyle().Foreground(colorSubtle))
+	styleKeyHint        = styleDim
+	styleStatusModel    = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(colorAccent))
+	styleStatusSub      = styleStatusModel
+	styleStatusHookOK   = styleDiffAdded
+	styleStatusWarning  = newTerminalStyle(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3")))
+	styleStatusHookFail = styleError
 )

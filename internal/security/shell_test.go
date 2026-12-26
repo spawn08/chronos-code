@@ -9,8 +9,55 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos/engine/tool/builtins"
 )
+
+func nativeTestCommand(posix, powerShell, cmd string) string {
+	switch hostshell.Name() {
+	case "sh":
+		return posix
+	case "cmd":
+		return cmd
+	default:
+		return powerShell
+	}
+}
+
+func testWorkingDirectory() string {
+	return nativeTestCommand("pwd", "(Get-Location).Path", "cd")
+}
+
+func TestWorkspaceShellNativeOutput(t *testing.T) {
+	root := t.TempDir()
+	for _, bg := range []*BackgroundShells{nil, NewBackgroundShells(t.TempDir())} {
+		if bg != nil {
+			defer bg.Close()
+		}
+		def := NewBackgroundShellTool(root, 15*time.Second, nil, bg)
+		if !strings.Contains(def.Description, hostshell.Name()) || !strings.Contains(def.Description, hostshell.Guidance()) {
+			t.Errorf("description does not reflect host shell: %s", def.Description)
+		}
+		command := nativeTestCommand(`echo 'héllo 世界'; echo problem >&2; exit 9`,
+			`Write-Output 'héllo 世界'; [Console]::Error.WriteLine('problem'); exit 9`,
+			`echo héllo 世界 & echo problem >&2 & exit /b 9`)
+		out, err := def.Handler(t.Context(), map[string]any{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := out.(map[string]any)
+		if r["exit_code"] != 9 {
+			t.Fatalf("exit: %v", r)
+		}
+		if bg == nil {
+			if strings.TrimSpace(r["stdout"].(string)) != "héllo 世界" || strings.TrimSpace(r["stderr"].(string)) != "problem" {
+				t.Fatalf("foreground: %v", r)
+			}
+		} else if !strings.Contains(r["output"].(string), "héllo 世界") || !strings.Contains(r["output"].(string), "problem") {
+			t.Fatalf("background: %v", r)
+		}
+	}
+}
 
 func TestWorkspaceShellUsesRequestedContainedDirectory(t *testing.T) {
 	root := t.TempDir()
@@ -18,7 +65,7 @@ func TestWorkspaceShellUsesRequestedContainedDirectory(t *testing.T) {
 	if err := os.Mkdir(subdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	result, err := NewWorkspaceShellTool(root, time.Second).Handler(context.Background(), map[string]any{"command": "pwd", "working_dir": "subdir"})
+	result, err := NewWorkspaceShellTool(root, 10*time.Second).Handler(context.Background(), map[string]any{"command": testWorkingDirectory(), "working_dir": "subdir"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,25 +81,25 @@ func TestWorkspaceShellUsesRequestedContainedDirectory(t *testing.T) {
 
 func TestWorkspaceShellRejectsOutsideDirectory(t *testing.T) {
 	root := t.TempDir()
-	_, err := NewWorkspaceShellTool(root, time.Second).Handler(context.Background(), map[string]any{"command": "pwd", "working_dir": filepath.Dir(root)})
+	_, err := NewWorkspaceShellTool(root, 10*time.Second).Handler(context.Background(), map[string]any{"command": testWorkingDirectory(), "working_dir": filepath.Dir(root)})
 	if err == nil {
 		t.Fatal("outside working directory was accepted")
 	}
 }
 
 func TestWorkspaceShellTimeoutReturnsContextError(t *testing.T) {
-	_, err := NewWorkspaceShellTool(t.TempDir(), 10*time.Millisecond).Handler(context.Background(), map[string]any{"command": "sleep 10"})
-	if err == nil {
-		t.Fatal("timed out shell returned nil error")
+	_, err := NewWorkspaceShellTool(t.TempDir(), 10*time.Millisecond).Handler(context.Background(), map[string]any{"command": nativeTestCommand("sleep 10", "Start-Sleep 10", "ping -n 11 127.0.0.1 >nul")})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed out shell returned %v", err)
 	}
 }
 
 func TestWorkspaceShellUsesRequestScopedRoot(t *testing.T) {
 	configured := t.TempDir()
 	requestRoot := t.TempDir()
-	result, err := NewWorkspaceShellTool(configured, time.Second).Handler(
+	result, err := NewWorkspaceShellTool(configured, 10*time.Second).Handler(
 		builtins.WithWorkspaceRoot(context.Background(), requestRoot),
-		map[string]any{"command": "pwd"},
+		map[string]any{"command": testWorkingDirectory()},
 	)
 	if err != nil {
 		t.Fatal(err)

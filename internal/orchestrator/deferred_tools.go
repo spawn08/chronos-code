@@ -35,11 +35,8 @@ func (h deferredToolsHook) Before(ctx context.Context, evt *hooks.Event) error {
 	order := h.core
 	if _, present := available["shell"]; present && h.shellFirst != nil && h.shellFirst(ctx) {
 		order = []string{"shell", "discover_tools", "call_tool"}
-		// Project the schema, not the tool. Preserve normal policy and journaling.
-		sh := available["shell"]
-		sh.Function.Description = "Primary tool: noninteractive sh -c in the workspace. Use it directly for routine work including Git. Batch related steps. Long commands yield shell_id for await_shell."
-		sh.Function.Parameters = map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}, "required": []string{"command"}}
-		available["shell"] = sh
+		// Only narrow the menu. Preserve the native dialect, working_dir,
+		// user-facing description and background controls from the real tool.
 	}
 	tools := make([]model.ToolDefinition, 0, len(order))
 	for _, name := range order {
@@ -231,6 +228,10 @@ func deferredTarget(registry *tool.Registry, args map[string]any) (*tool.Definit
 func deferredCatalog(registry *tool.Registry, core map[string]bool) string {
 	type counts struct{ available, unavailable int }
 	groups := map[string]counts{}
+	// Names, unlike schemas, are cheap. Show useful built-ins up front so the
+	// model can choose a capability without guessing a namespace. Never pin
+	// third-party tool text or advertise unavailable capabilities.
+	var builtinNames []string
 	for _, def := range registry.List() {
 		if core[def.Name] {
 			continue
@@ -241,6 +242,9 @@ func deferredCatalog(registry *tool.Registry, core map[string]bool) string {
 			group.unavailable++
 		} else {
 			group.available++
+			if !strings.HasPrefix(namespace, "mcp:") && len(def.Name) <= 48 {
+				builtinNames = append(builtinNames, def.Name)
+			}
 		}
 		groups[namespace] = group
 	}
@@ -251,6 +255,17 @@ func deferredCatalog(registry *tool.Registry, core map[string]bool) string {
 	sort.Strings(order)
 	var catalog strings.Builder
 	catalog.WriteString("Specialized tool catalog (current registry; permissions apply). Use discover_tools then call_tool:")
+	sort.Strings(builtinNames)
+	if len(builtinNames) > 0 {
+		catalog.WriteString("\nBuilt-ins:")
+		for _, name := range builtinNames {
+			if catalog.Len()+len(name) > 1080 {
+				catalog.WriteString(" …")
+				break
+			}
+			catalog.WriteString(" " + name)
+		}
+	}
 	for i, namespace := range order {
 		if i == 24 || catalog.Len() > 3000 {
 			catalog.WriteString("\nAdditional namespaces omitted; discover_tools accepts a name or query.")

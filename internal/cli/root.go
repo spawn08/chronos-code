@@ -528,6 +528,10 @@ func (e *providerModelError) Error() string { return e.msg }
 func (e *providerModelError) Unwrap() error { return errProviderModelRequired }
 
 func loadConfigWithModelSelection() (*config.Config, error) {
+	return loadConfigWithStore(auth.NewStore())
+}
+
+func loadConfigWithStore(store *auth.Store) (*config.Config, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, err
@@ -550,7 +554,6 @@ func loadConfigWithModelSelection() (*config.Config, error) {
 			modelSource = ""
 		}
 	}
-	store := auth.NewStore()
 	authorized := func(provider string) bool {
 		return auth.Resolve(context.Background(), store, provider).Token != ""
 	}
@@ -561,8 +564,29 @@ func loadConfigWithModelSelection() (*config.Config, error) {
 			providerSource = "model prefix"
 		}
 	}
+	primary, current, _, _ := cfg.PrimaryAgentModel()
+	// A saved Azure deployment is a choice, not just another available key.
+	// Never replace an explicit YAML selection with ambient credentials.
+	if provider == "" && modelID == "" && cfg.AgentModelPinned(primary) {
+		return cfg, nil
+	}
+	if provider == "" || provider == "azure" {
+		deployment := strings.TrimSpace(os.Getenv("AZURE_OPENAI_DEPLOYMENT"))
+		source := "auto:azure environment"
+		if deployment == "" {
+			deployment = strings.TrimSpace(auth.StoredAzureSettings(store).Deployment)
+			source = "login:azure"
+		}
+		if deployment != "" && !cfg.AgentModelPinned(primary) && (modelID == "" || modelID == deployment) {
+			if provider == "" {
+				provider, providerSource = "azure", source
+			}
+			if modelID == "" {
+				modelID, modelSource = deployment, source
+			}
+		}
+	}
 	if provider == "" && modelID == "" {
-		_, current, _, _ := cfg.PrimaryAgentModel()
 		provider = credentialProvider(cfg, current, authorized)
 		if provider == "" {
 			return cfg, nil
@@ -572,7 +596,6 @@ func loadConfigWithModelSelection() (*config.Config, error) {
 			providerSource = "auto:azure environment"
 		}
 	}
-	_, current, _, _ := cfg.PrimaryAgentModel()
 	if provider == "" {
 		if info, ok := modelinfo.LookupByModel(modelID); ok {
 			provider = info.Provider
@@ -620,7 +643,7 @@ func loadConfigWithModelSelection() (*config.Config, error) {
 			}
 		}
 		if modelID == "" {
-			modelID = defaultProviderModel(provider)
+			modelID = defaultProviderModel(provider, store)
 			if modelID == "" {
 				return nil, providerModelRequiredError(provider, authorized(provider))
 			}
@@ -747,7 +770,7 @@ func credentialProvider(cfg *config.Config, current agent.ModelConfig, authorize
 // Provider-only selection uses a known API default, not the arbitrary first
 // result of a live model list (which has no portable ranking or availability
 // guarantee). Other providers need a configured model or an explicit ID.
-func defaultProviderModel(provider string) string {
+func defaultProviderModel(provider string, store *auth.Store) string {
 	switch provider {
 	case "anthropic":
 		return "claude-sonnet-5-5"
@@ -761,7 +784,7 @@ func defaultProviderModel(provider string) string {
 		if deployment := strings.TrimSpace(os.Getenv("AZURE_OPENAI_DEPLOYMENT")); deployment != "" {
 			return deployment
 		}
-		return auth.StoredAzureSettings(auth.NewStore()).Deployment
+		return auth.StoredAzureSettings(store).Deployment
 	default:
 		return ""
 	}

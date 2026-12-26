@@ -425,7 +425,7 @@ func (c IndexerConfig) SCIPOrDefault() bool { return c.SCIP.Enabled == nil || *c
 type SCIPSourceConfig struct {
 	Index   string `yaml:"index"`             // .scip file, relative to dir
 	Dir     string `yaml:"dir,omitempty"`     // root-relative; the index's paths and command's directory
-	Command string `yaml:"command,omitempty"` // run with sh -c to write index
+	Command string `yaml:"command,omitempty"` // run in the native workspace shell to write index
 	Source  string `yaml:"-"`                 // config layer that supplied it
 }
 
@@ -657,6 +657,8 @@ func (c *VerificationConfig) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type RouterConfig struct {
+	// AgentLed leaves workflow choices and final wording to the active agent.
+	AgentLed bool `yaml:"agent_led,omitempty"`
 	// AdaptiveEffort maps request scope to a level only in explicit auto mode.
 	AdaptiveEffort map[string]string `yaml:"adaptive_effort,omitempty"`
 	LLMFallback    bool              `yaml:"llm_fallback,omitempty"`
@@ -672,9 +674,10 @@ type SecurityConfig struct {
 }
 
 type MemoryConfig struct {
-	Enabled     bool   `yaml:"enabled,omitempty"`
-	Backend     string `yaml:"backend,omitempty"`
-	AutoExtract bool   `yaml:"auto_extract,omitempty"`
+	AgentManaged bool   `yaml:"agent_managed,omitempty"`
+	Enabled      bool   `yaml:"enabled,omitempty"`
+	Backend      string `yaml:"backend,omitempty"`
+	AutoExtract  bool   `yaml:"auto_extract,omitempty"`
 
 	LayeredEnabled  *bool  `yaml:"layered_enabled,omitempty"`
 	SemanticEnabled *bool  `yaml:"semantic_enabled,omitempty"`

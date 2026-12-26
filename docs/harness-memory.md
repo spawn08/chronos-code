@@ -6,7 +6,7 @@ Runtime layout (`CHRONOS_CODE_DATA_HOME` overrides `~/.chronos-code`):
 
 ```text
 ~/.chronos-code/
-  memory.db                         # opt-in layered memories, explicitly partitioned
+  memory.db                         # managed notes and optional layered memories
   projects/<basename>-<128-bit-id>/
     project.json                    # canonical root and identifier
     sessions.db
@@ -30,16 +30,35 @@ Existing old/new databases are not merged. CLI analytics can read legacy telemet
 before runtime migration. Avoid using old and new binaries as simultaneous writers
 to the separate old and new databases: migration is a snapshot, not replication.
 
-Project config, routing/security YAML, skills, agents, and curated YAML
+Project config, routing/security YAML, skills, agents, and legacy YAML
 memories remain project files. Credentials retain the existing keychain storage.
 Plans with an explicit `--db` keep that path.
 
 ## Memory architecture
 
-The default is explicit YAML notes under `.chronos-code/memory/`. Ranked
-recall does not fall back to unrelated recent notes on a query miss. The bundled
-settings disable prior-session summary recall and learning telemetry. See the
-[user guide](docs/memory-and-sessions.md) for independent opt-ins.
+### Managed notes
+
+The bundled YAML enables `memory.enabled` and `memory.agent_managed`. The agent
+curates short Markdown documents, not a task log. The first request gets guidance
+and the latest user and project notes as JSON data in a turn-scoped pin, even on
+an unrelated query. The host limits the pin by `context_budget_tokens` (conservative
+byte cap) and `max_records`, omitting whole notes rather than clipping JSON.
+User preference notes span projects for the configured user or local uid; project
+facts follow checkout identity. Both are scoped to the storage tenant.
+
+- `memory_read` takes `{"scope":"project"}` or `{"scope":"user"}`. An optional
+  positive `revision` selects a retained version. A never-written note is empty at revision 0.
+- `memory_write` takes e.g. `{"scope":"project","revision":0,"markdown":"- Prices are stored in cents."}`.
+  Provide the full replacement (40 lines, 1,536 UTF-8 bytes maximum). The host
+  binds the session and checks permissions and mutation effects. A stale write
+  fails: reread and merge. An empty string clears the current note. SQLite retains
+  three prior versions, excluded from automatic context and layer searches.
+
+Never enter secrets; automated checks cannot identify all sensitive data. Managed
+mode suppresses episode recording, text-command extraction and keyword pins even
+if legacy options are set. Legacy YAML notes remain accessible without migration.
+Set `agent_managed: false` and `auto_extract: true` for legacy chat commands.
+See the [user guide](docs/memory-and-sessions.md) for independent opt-ins.
 
 ### Optional layered memory
 
@@ -47,7 +66,7 @@ Memory **kind** describes its meaning; **scope** describes who can retrieve it.
 
 | Kind | Content and lifecycle |
 |---|---|
-| Episodic | Bounded task requests/outcomes, including failures and interruptions. Runtime Execute records episodes; recalled entries are past-event data. |
+| Episodic | Bounded task requests/outcomes, including failures and interruptions. Legacy execution records episodes; recalled entries are past-event data. |
 | Procedural | Explicit reusable steps with source/revision. Steps are required; procedures are recorded via `memory_remember`. |
 | Semantic | Optional durable facts. Disabled by default; deterministic FTS retrieval does not require embeddings or a vector service. |
 | Organizational | Explicitly published shared standards, bound to a configured organization ID. Private episodes are never automatically promoted. |
@@ -61,6 +80,7 @@ service is implied. The host supplies identities; tool arguments cannot replace 
 ```yaml
 memory:
   enabled: true
+  agent_managed: false
   layered_enabled: true
   semantic_enabled: false
   organization_id: ""             # set explicitly to use organization scope
@@ -192,11 +212,13 @@ hooks:
       timeout_ms: 2000
 ```
 
-Supply the referenced scripts yourself. Hooks run through `/bin/sh -c` from
-the canonical workspace root. Supported placeholders are `tool_name`,
+Supply the referenced scripts yourself. Hooks run from the canonical workspace
+root using `/bin/sh -c` on Unix. On Windows write native commands for `pwsh`,
+Windows PowerShell or `cmd` (in preference order). PowerShell substitutions
+are decoded as data. The `cmd` fallback rejects placeholders it cannot safely
+represent, including JSON with embedded quotes. Supported placeholders are `tool_name`,
 `tool_args`, `tool_output`, `session_id`, `agent_id`, and `user_message`.
-Tool arguments/output are JSON; substitutions are shell-word quoted by the
-runner. Use only placeholders relevant to the selected hook point. This is an
+Tool arguments/output are JSON; substitutions are passed as literal arguments. Use only placeholders relevant to the selected hook point. This is an
 argument-template interface, not a JSON-stdin protocol.
 
 Names must be unique within each hook point, and timeouts must be 1–300,000 ms.

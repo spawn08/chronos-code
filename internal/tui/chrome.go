@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos-code/internal/modelinfo"
 )
 
@@ -102,11 +103,11 @@ func (m *appModel) renderStatusBar() string {
 	}
 	// Busy state, follow controls and explicit feedback take precedence over
 	// telemetry. A normal completed turn is not a permanent notification.
-	state := m.activityStatus()
-	msg := chromeText(m.statusMsg)
-	if msg != "" && !m.workInProgress() && m.approval == nil && m.width < 48 {
-		state = ""
+	state := ""
+	if m.workInProgress() || m.approval != nil {
+		state = m.activityStatus()
 	}
+	msg := chromeText(m.statusMsg)
 	if !m.followOutput {
 		hint := "↑ ctrl+end"
 		if m.width >= 72 {
@@ -151,6 +152,9 @@ func (m *appModel) renderStatusBar() string {
 	if minimum+reserve <= budget {
 		budget -= reserve
 	}
+	if m.width < 48 && window.used > 0 {
+		budget = min(budget, minimum)
+	}
 	right := usageRail(window, cost, budget)
 	if right != "" {
 		right += styleStatusFill.Render(" ")
@@ -184,37 +188,41 @@ func (m *appModel) renderStatusBar() string {
 	if m.orch.PlanMode() || m.height < 16 {
 		add(styleStatusRight, string(m.orch.VerificationMode()))
 	}
-	if !m.sending && m.hasLastTurn && m.lastTurnErr == nil && !m.lastTurnInterrupted && m.lastModelCalls > 0 {
-		before := room
-		if cost != "" {
-			add(styleStatusRight, "turn: "+m.usageStatus())
-		}
-		if room == before {
-			add(styleStatusRight, pluralize(m.lastModelCalls, "call", "calls"))
-		}
-	}
-	if m.stream {
-		add(styleStatusRight, "stream")
-	} else {
+	if !m.stream {
 		add(styleStatusRight, "batch")
 	}
-	if route := m.orch.LastRouteStatus(); route != "route:—" {
-		add(styleStatusRight, route)
+	if !m.workInProgress() && m.approval == nil && msg == "" {
+		add(styleDim, "ctrl+f find")
 	}
 	return chromeRow(left, right, m.width)
 }
 
-// Hints occupy the lower edge of the box, not a row of transcript. Never
-// advertise steering for maintenance, commands or non-interactive subagents.
+// Horizontal rules keep the insertion point aligned with the conversation.
+// Hints share the lower rule instead of taking another row of scrollback.
 func (m *appModel) renderComposer() string {
-	hints := []string{"ctrl+p or ctrl+/ commands", "@ files", "ctrl+r history"}
+	if m.width <= 0 {
+		return ""
+	}
+	hints := []string{"ctrl+/ commands", "@ files", "! shell", "ctrl+r history"}
 	value := strings.TrimSpace(m.input.Value())
+	rule := styleSeparator
 	switch {
+	case m.shellPending > 0:
+		rule = styleStatusWarning
+		hints = []string{"ctrl+c stop", "enter queue", hostshell.Name()}
+	case strings.HasPrefix(value, "!"):
+		rule = styleStatusWarning
+		hints = []string{"! " + hostshell.Name(), "enter run", "output stays local"}
+		if m.sending {
+			hints = []string{"! " + hostshell.Name(), "enter queue"}
+		}
 	case m.sending:
 		hints = []string{"ctrl+c stop", "alt+enter queue"}
-		if m.steering != nil && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "!") && !strings.HasPrefix(value, "@") {
+		if m.steering != nil && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "@") {
 			hints = append([]string{"enter steer"}, hints...)
 		}
+	case len(m.inputCompletions()) > 0:
+		hints = []string{"tab complete", "↑↓ select", "enter submit"}
 	case value != "":
 		hints = []string{"enter send", "shift+enter newline", "ctrl+r history"}
 	case m.hasLastTurn:
@@ -222,23 +230,49 @@ func (m *appModel) renderComposer() string {
 		if !m.mouseCapture {
 			copyHint = "drag to copy"
 		}
-		hints = []string{"ctrl+y copy", "ctrl+o tools", "ctrl+/ commands", copyHint}
+		hints = []string{"ctrl+y copy", "ctrl+o tools", copyHint}
 	}
-	var text string
+	text := ""
 	for _, hint := range hints {
-		candidate := hint
+		next := hint
 		if text != "" {
-			candidate = text + "  ·  " + hint
+			next = text + "  ·  " + hint
 		}
-		if ansi.StringWidth(candidate)+6 > m.width {
+		if ansi.StringWidth(next)+6 > m.width {
 			break
 		}
-		text = candidate
+		text = next
 	}
-	if text == "" {
-		return styleInputBox.Width(m.width).Render(m.input.View())
+	top := rule.Render(strings.Repeat("─", m.width))
+	bottom := top
+	if text != "" {
+		bottom = rule.Render("──") + styleKeyHint.Render(" "+text+" ") + rule.Render(strings.Repeat("─", m.width-ansi.StringWidth(text)-4))
 	}
-	box := newTerminalStyle(styleInputBox.BorderBottom(false)).Width(m.width).Render(m.input.View())
-	line := strings.Repeat("─", m.width-ansi.StringWidth(text)-5)
-	return box + "\n" + styleSeparator.Render("╰"+line) + styleKeyHint.Render(" "+text+" ") + styleSeparator.Render("─╯")
+	body := indentLines(m.input.View(), " ")
+	return joinLayout(top, truncateToWidth(body, m.width), bottom)
+}
+
+// A stable vertical list leaves room for descriptions and does not move the
+// selection horizontally as the user types. On tiny screens show one row.
+func (m *appModel) renderCommandCompletions(choices []string) string {
+	if len(choices) == 0 || m.width <= 0 {
+		return ""
+	}
+	selected := max(0, min(m.completionIdx, len(choices)-1))
+	n := min(len(choices), max(1, m.height-workspaceHeight-statusHeight-2-m.input.Height()-1))
+	first := max(0, min(selected-n/2, len(choices)-n))
+	hints := commandHints()
+	rows := make([]string, n)
+	for i, choice := range choices[first : first+n] {
+		name := chromeText(choice)
+		row := "    " + name
+		if i+first == selected {
+			row = styleAgentName.Render("  › " + name)
+		}
+		if hint := hints[name]; hint != "" && m.width >= 36 {
+			row += styleDim.Render(strings.Repeat(" ", max(2, 20-ansi.StringWidth(row))) + hint)
+		}
+		rows[i] = ansi.Truncate(row, m.width, "…")
+	}
+	return strings.Join(rows, "\n")
 }

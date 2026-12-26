@@ -191,7 +191,7 @@ func TestMemoryOptionsYAMLMerge(t *testing.T) {
 			if m.LayeredMemoryEnabled() != tt.layered || m.SemanticMemoryEnabled() != tt.semantic || m.OrganizationID != tt.organization || m.ContextBudgetTokens != tt.budget || m.MaxRecords != tt.records {
 				t.Fatalf("memory = %+v", m)
 			}
-			if !m.Enabled || !m.AutoExtract || m.Backend != "yaml" {
+			if !m.Enabled || !m.AgentManaged || m.AutoExtract || m.Backend != "yaml" {
 				t.Fatalf("legacy memory options lost: %+v", m)
 			}
 			data, err := yaml.Marshal(cfg)

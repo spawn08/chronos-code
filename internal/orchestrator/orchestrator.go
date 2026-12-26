@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -291,7 +290,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		buildConfig.Defaults = &defaultsCopy
 	}
 	applyStoredCredentials(ctx, &buildConfig)
-	applyPrimaryProviderToUncredentialedAgents(&buildConfig)
+	applyPrimaryModelDefaults(&buildConfig)
 
 	agents, err := agent.BuildAllWithOptions(ctx, &buildConfig.FileConfig, agent.BuildAllOptions{DefaultStorage: store})
 	if err != nil {
@@ -506,8 +505,10 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		mcpRuntimes:        mcpRuntimes,
 		capabilities:       capabilityManifest,
 	}
-	if cfg.PrimaryModelSelected() {
-		orch.modelOverrides[active] = true
+	if cfg.PrimaryModelSelected() || cfg.AgentModelPinned(active) {
+		for id := range agents {
+			orch.modelOverrides[id] = true
+		}
 	}
 	roleModels.setRoute(orch.routeSubagent)
 	for i, id := range sortedAgentIDs(agents) {
@@ -609,36 +610,35 @@ func applyStoredCredentials(ctx context.Context, cfg *config.Config) {
 	}
 	for i := range cfg.Agents {
 		mc := cfg.Agents[i].Model
+		if auth.CanonicalProvider(mc.Provider) == "azure" && mc.Deployment != "" {
+			mc.Model = mc.Deployment
+		}
 		cfg.Agents[i].Model = resolveModelConfig(ctx, cfg, store, cfg.Agents[i].ID, mc.Provider, mc.Model)
 	}
 }
 
-// applyPrimaryProviderToUncredentialedAgents gives every non-primary agent
-// whose hosted provider (anthropic, openai, azure) resolved no credential
-// the primary agent's fully resolved model config. Bundled specialist agents
-// default to Anthropic, so an Azure- or OpenAI-only user (whether selected in
-// YAML, --provider, or CHRONOS_CODE_PROVIDER) would otherwise spawn
-// subagents against Anthropic with an empty key. The whole config is copied
-// because Azure needs the primary's endpoint, deployment, and API version,
-// not just its key. Agents with their own credential and keyless/local
-// providers are left untouched, as is everything when the primary itself has
-// no credential, unless the primary authenticates without one (Bedrock with
-// the AWS credential chain).
-func applyPrimaryProviderToUncredentialedAgents(cfg *config.Config) {
+// Explicit selections are a session default, not a credential fallback.
+// Copy the whole resolved connection, including deployment and API version.
+// Without a selection, retain the old fallback for uncredentialed roles.
+func applyPrimaryModelDefaults(cfg *config.Config) {
 	if cfg == nil {
 		return
 	}
 	primaryID, primaryModel, _, _ := cfg.PrimaryAgentModel()
 	// Bedrock usually authenticates through the AWS credential chain, with
 	// no API key in the config.
-	if primaryID == "" || primaryModel.APIKey == "" && !ambientCredentialProvider(auth.CanonicalProvider(primaryModel.Provider)) {
+	explicit := cfg.PrimaryModelSelected() || cfg.AgentModelPinned(primaryID)
+	if primaryID == "" || !explicit && primaryModel.APIKey == "" && !ambientCredentialProvider(auth.CanonicalProvider(primaryModel.Provider)) {
 		return
 	}
 	primaryProvider := auth.CanonicalProvider(primaryModel.Provider)
 	for i := range cfg.Agents {
 		a := &cfg.Agents[i]
 		provider := auth.CanonicalProvider(a.Model.Provider)
-		if a.ID == primaryID || a.Model.APIKey != "" || provider == primaryProvider || !credentialedProvider(provider) {
+		if a.ID == primaryID || cfg.AgentModelPinned(a.ID) {
+			continue
+		}
+		if !explicit && (a.Model.APIKey != "" || provider == primaryProvider || !credentialedProvider(provider)) {
 			continue
 		}
 		a.Model = primaryModel
@@ -1036,22 +1036,25 @@ func setupWorkspace(root string, agents map[string]*agent.Agent) *workspace.Info
 	info, err := workspace.Detect(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: detect workspace: %v\n", err)
-		return nil
 	}
 	for _, a := range agents {
-		a.Tools.Register(workspace.Tool(info))
+		if info != nil {
+			a.Tools.Register(workspace.Tool(info))
+		}
 		previous := a.ContextPinsFn
 		a.ContextPinsFn = func(ctx context.Context) []model.Message {
 			var pins []model.Message
 			if previous != nil {
 				pins = append(pins, previous(ctx)...)
 			}
-			selected, detectErr := workspace.ForContext(ctx, info)
-			if detectErr != nil {
-				return pins
+			// Basic environment facts must survive failed indexing or detection.
+			dir := builtins.WorkspaceRoot(ctx, root)
+			var languages []string
+			if selected, detectErr := workspace.ForContext(ctx, info); detectErr == nil {
+				dir, languages = selected.Root, selected.Languages
 			}
-			content := selected.PromptBanner() + "\n" + environmentLine(selected.Root, time.Now()) + modelLine(requestModelProvider(ctx, a))
-			return append(pins, model.Message{Role: model.RoleSystem, Content: content})
+			content := environmentLine(ctx, dir, languages, time.Now()) + modelLine(requestModelProvider(ctx, a))
+			return append(pins, model.Message{Role: model.RoleSystem, Name: "harness-environment", Content: content})
 		}
 	}
 	return info
@@ -1065,13 +1068,6 @@ func modelLine(provider model.Provider) string {
 		return ""
 	}
 	return fmt.Sprintf("\nModel: this request is served by %s (provider %s); state this when asked which model you are.", provider.Model(), provider.Name())
-}
-
-// environmentLine gives the model facts it otherwise guesses: the date (for
-// versions and deadlines), the platform (for shell syntax) and whether git
-// commands such as `git diff` can work in the workspace.
-func environmentLine(root string, now time.Time) string {
-	return fmt.Sprintf("Environment: date=%s os=%s/%s git_repository=%t.", now.Format("2006-01-02"), goruntime.GOOS, goruntime.GOARCH, insideGitWorktree(root))
 }
 
 const maxPinnedLSPDiagnostics = 5
@@ -1401,6 +1397,10 @@ func setupMemory(cfg *config.Config, agents map[string]*agent.Agent) *memory.Sto
 	}
 	dir := filepath.Join(root, config.ConfigDirName, "memory")
 	store := memory.NewStore(dir)
+	// Legacy records stay accessible without keyword injection.
+	if cfg.Memory.AgentManaged {
+		return store
+	}
 	for _, a := range agents {
 		prev := a.ContextPinsFn
 		a.ContextPinsFn = func(ctx context.Context) []model.Message {
@@ -1995,7 +1995,7 @@ func setupGraph(ctx context.Context, cfg *config.Config, dataDir, projectDir, us
 // Execute prepares and runs one task through the selected agent. It is the
 // shared path for blocking and streaming execution.
 func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (ExecutionResult, error) {
-	intent, hasIntent, err := memory.ParseIntent(request.Message)
+	intent, hasIntent, err := o.parseMemoryIntent(request.Message)
 	if err != nil {
 		return ExecutionResult{}, fmt.Errorf("parse memory intent: %w", err)
 	}
@@ -2010,7 +2010,7 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 	if agentID == "" {
 		agentID = o.active
 		o.recordRoute(classification, agentID)
-		if o.router != nil {
+		if o.router != nil && !o.agentLed() {
 			routeIntent, routeSpecialist, routeMatched = o.router.ClassifyWithFallback(ctx, request.Message)
 			if _, ok := o.agents[routeSpecialist]; !ok {
 				routeMatched = false
@@ -2145,7 +2145,7 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 		}
 	}
 	if !request.BoundedContext && !hasIntent {
-		if hint := formatRoutingHint(agentID, routeIntent, routeSpecialist, routeMatched, ppdDecision); hint != "" {
+		if hint := o.workflowHint(agentID, routeIntent, routeSpecialist, routeMatched, ppdDecision); hint != "" {
 			if o.leanContext() {
 				ctx = context.WithValue(ctx, routingContextKey{}, hint)
 			} else {
@@ -2414,7 +2414,7 @@ func (o *Orchestrator) executeBlockingWithRecovery(ctx context.Context, a *agent
 
 func (o *Orchestrator) applyMemoryIntent(ctx context.Context, intent memory.Intent) (*memory.IntentResult, error) {
 	result := &memory.IntentResult{Action: intent.Action, Category: intent.Category, RecordID: intent.RecordID}
-	if o.cfg == nil || !o.cfg.Memory.AutoExtract {
+	if o.cfg == nil || o.cfg.Memory.AgentManaged || !o.cfg.Memory.AutoExtract {
 		result.Reason = "auto_extract_disabled"
 		return result, nil
 	}
@@ -2695,20 +2695,16 @@ func assessRuntimeVerification(request ExecutionRequest, classification router.C
 	return verification.Assess(request.VerificationMode, true, obligations, events)
 }
 
-func insideGitWorktree(root string) bool {
-	if root == "" {
-		return true
-	}
-	for dir := root; ; {
+func gitRoot(root string) string {
+	for dir := root; dir != ""; dir = filepath.Dir(dir) {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return true
+			return dir
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return false
+		if filepath.Dir(dir) == dir {
+			break
 		}
-		dir = parent
 	}
+	return ""
 }
 
 // Chat preserves the blocking public API while delegating to Execute.
@@ -2795,6 +2791,22 @@ func selectPrimaryAgent(agents map[string]*agent.Agent, order []string) string {
 		return order[0]
 	}
 	return ""
+}
+
+func (o *Orchestrator) agentLed() bool {
+	return o.cfg != nil && o.cfg.Router.AgentLed
+}
+
+// Shadow decisions remain observable, but a classifier or file count is not
+// a request to delegate. Keep explicit and operator-enforced planning intact.
+func (o *Orchestrator) workflowHint(agentID, intent, specialist string, matched bool, ppd *router.PPDDecision) string {
+	if o.agentLed() {
+		matched = false
+		if ppd == nil || (ppd.Action != router.PPDActionDelegate && ppd.Reason != "explicit_ppd") {
+			return ""
+		}
+	}
+	return formatRoutingHint(agentID, intent, specialist, matched, ppd)
 }
 
 func formatRoutingHint(agentID, intent, specialist string, matched bool, ppd *router.PPDDecision) string {
@@ -2899,7 +2911,7 @@ func (o *Orchestrator) routedProvider(ctx context.Context, agentID string, class
 		selected = a.Model
 	}
 	o.routingMu.Unlock()
-	if routingConfig == nil || overridden {
+	if routingConfig == nil || overridden || o.cfg.AgentModelPinned(agentID) {
 		return nil
 	}
 	spec, ok := routingConfig.ResolveModelForRole(agentID, classification.Complexity, classification.Kind)
@@ -2965,9 +2977,6 @@ func (o *Orchestrator) clearRoutedProviders() {
 // top-level agent's model is selected from the user's message. A role whose
 // model the user or project configured explicitly keeps it.
 func (o *Orchestrator) routeSubagent(ctx context.Context, roleID, task string) model.Provider {
-	if o.cfg.AgentModelPinned(roleID) {
-		return nil
-	}
 	return o.routedProvider(ctx, roleID, router.ClassifyTask(task))
 }
 
@@ -3011,7 +3020,7 @@ func (o *Orchestrator) SetApprovalHandler(handler tool.ApprovalFunc) {
 			// Preserve their allow policy after generic permission normalization;
 			// the registry still enforces explicit denials and handlers enforce
 			// scope isolation, semantic opt-in and explicit org publication.
-			if o.runtimeMemory != nil && isLayerMemoryTool(toolName) {
+			if o.runtimeMemory != nil && o.runtimeMemory.layers && isLayerMemoryTool(toolName) {
 				return true, nil
 			}
 			switch o.permissionChecker.CheckContext(ctx, toolName, args, o.permissionYolo.Load()) {
@@ -3163,36 +3172,38 @@ func (o *Orchestrator) AgentModelInfo(agentID string) (provider, modelID string,
 	return a.Model.Name(), a.Model.Model(), true
 }
 
-// SwitchModel rebuilds the active agent's model provider against
-// (provider, modelID), resolving credentials through auth.Resolve's full
-// precedence chain (ROADMAP.md §5.3) exactly as applyStoredCredentials does
-// at startup — so switching models in a running TUI session picks up
-// env vars, chronos-code's own login, or a reused Claude Code/Codex
-// credential the same way the initial build did. It takes effect
-// immediately and is treated as an explicit per-agent override of automatic
-// model routing; there is no need to restart or rebuild the Orchestrator.
+// SwitchModel updates the shared session model, including registered and nested
+// roles. A specialist with its own explicit YAML model remains independent.
 func (o *Orchestrator) SwitchModel(ctx context.Context, provider, modelID string) error {
-	provider = auth.CanonicalProvider(provider)
-	p, err := o.buildModelProvider(ctx, o.active, provider, modelID)
+	id := o.active
+	if o.agents[id] == nil {
+		return fmt.Errorf("no active agent")
+	}
+	shared := id == o.primary || !o.cfg.AgentModelPinned(id)
+	if shared && o.primary != "" {
+		id = o.primary
+	}
+	p, err := o.buildModelProvider(ctx, id, provider, modelID)
 	if err != nil {
 		return err
 	}
 	o.clearRoutedProviders()
 	o.routingMu.Lock()
 	defer o.routingMu.Unlock()
-	a := o.agents[o.active]
-	if a == nil {
-		return fmt.Errorf("no active agent")
-	}
-	a.Model = p
-	o.roleModels.set(o.active, p)
+	o.lastExecMu.Lock()
+	defer o.lastExecMu.Unlock()
 	if o.modelOverrides == nil {
 		o.modelOverrides = make(map[string]bool)
 	}
-	o.modelOverrides[o.active] = true
-	o.lastExecMu.Lock()
-	delete(o.lastExecModels, o.active)
-	o.lastExecMu.Unlock()
+	for role, a := range o.agents {
+		if a == nil || role != id && (!shared || o.cfg.AgentModelPinned(role)) {
+			continue
+		}
+		a.Model = p
+		o.roleModels.set(role, p)
+		o.modelOverrides[role] = true
+		delete(o.lastExecModels, role)
+	}
 	return nil
 }
 
@@ -3326,6 +3337,15 @@ func (o *Orchestrator) Login(ctx context.Context, provider, apiKey string) error
 	return o.rebuildProviderAgents(ctx, provider)
 }
 
+// RememberAzureDeployment saves a TUI selection only for a login-managed
+// resource. Never change a stored login for a YAML or environment endpoint.
+func (o *Orchestrator) RememberAzureDeployment(deployment string) error {
+	if o.cfg.AgentModelPinned(o.active) || o.cfg.AgentModelPinned(o.primary) || os.Getenv("AZURE_OPENAI_ENDPOINT") != "" || os.Getenv("AZURE_OPENAI_BASE_URL") != "" {
+		return nil
+	}
+	return auth.RememberAzureDeployment(auth.NewStore(), deployment)
+}
+
 // LoginAzure stores an Azure OpenAI API key with its resource settings and
 // rebuilds every loaded Azure agent. A non-empty deployment also becomes
 // the active model, as if chosen with /model azure <deployment>.
@@ -3349,7 +3369,11 @@ func (o *Orchestrator) rebuildProviderAgents(ctx context.Context, provider strin
 			continue
 		}
 		modelID := configured.Model.Model()
-		p, err := o.buildModelProvider(ctx, agentID, provider, modelID)
+		source := agentID
+		if o.primary != "" && !o.cfg.AgentModelPinned(agentID) {
+			source = o.primary
+		}
+		p, err := o.buildModelProvider(ctx, source, provider, modelID)
 		if err != nil {
 			return err
 		}

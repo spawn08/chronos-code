@@ -42,6 +42,9 @@ type inspectionOverlay struct {
 	overview string
 	entries  []inspectionEntry
 	entry    int
+	finding  bool
+	query    string
+	matches  int
 }
 
 type inspectionEntry struct{ title, content string }
@@ -70,12 +73,50 @@ func (v *inspectionOverlay) resize(width, height int) {
 		v.viewport.SetContent(wrapText(ansi.Strip(v.content), width))
 		v.viewport.SetYOffset(offset)
 		v.width = width
+		if v.finding {
+			v.find()
+		}
 	}
+}
+
+func (v *inspectionOverlay) addQuery(value string) {
+	if value != "" && len(v.query)+len(value) <= 256 {
+		v.query += workspaceLabel(value)
+		v.find()
+	}
+}
+
+// Search a read-only snapshot. Keeping the matches out of the active
+// transcript avoids re-scanning each time a streamed token arrives.
+func (v *inspectionOverlay) find() {
+	v.viewport.ClearHighlights()
+	v.matches = 0
+	if v.query == "" {
+		return
+	}
+	v.viewport.GotoTop()
+	re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(v.query))
+	matches := re.FindAllStringIndex(v.viewport.GetContent(), maxViewportLines)
+	v.matches = len(matches)
+	v.viewport.HighlightStyle = lipgloss.NewStyle().Underline(true)
+	v.viewport.SelectedHighlightStyle = lipgloss.NewStyle().Reverse(true)
+	v.viewport.SetHighlights(matches)
 }
 
 func (v *inspectionOverlay) View() string {
 	header := truncateToWidth(styleHeader.Render(v.title+" · snapshot"), v.width)
 	footer := truncateToWidth(fmt.Sprintf("↑↓ pgup/pgdn home/end · esc · %.0f%%", v.viewport.ScrollPercent()*100), v.width)
+	if v.finding {
+		count := fmt.Sprintf("%d matches", v.matches)
+		if v.matches == maxViewportLines {
+			count = fmt.Sprintf("%d+ matches", v.matches)
+		}
+		if v.query == "" {
+			count = "type to find"
+		}
+		header = ansi.Truncate(styleHeader.Render("Find  ")+v.query+"▏", v.width, "…")
+		footer = ansi.Truncate(count+"  ·  enter next  ↑ previous  esc close", v.width, "…")
+	}
 	if len(v.entries) > 0 {
 		footer = truncateToWidth(fmt.Sprintf("←→ detail %d/%d · ↑↓ pg · esc", v.entry+1, len(v.entries)), v.width)
 	}
@@ -85,6 +126,20 @@ func (v *inspectionOverlay) View() string {
 func (m *appModel) handleInspectionKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if matchesShortcut(msg, keys.CopyLast) {
 		return m, m.copyClipboardCmd(ansi.Strip(m.inspection.content), "copied inspection")
+	}
+	if v := m.inspection; v.finding && msg.Code != tea.KeyEsc && msg.Code != tea.KeyPgUp && msg.Code != tea.KeyPgDown {
+		switch msg.Code {
+		case tea.KeyEnter, tea.KeyDown:
+			v.viewport.HighlightNext()
+		case tea.KeyUp:
+			v.viewport.HighlightPrevious()
+		case tea.KeyBackspace:
+			v.query = removeLastRune(v.query)
+			v.find()
+		default:
+			v.addQuery(msg.Text)
+		}
+		return m, nil
 	}
 	switch msg.Code {
 	case tea.KeyEsc:
@@ -541,7 +596,7 @@ func RenderToolActivity(agent, name string, args any, done bool, eventErr any) s
 		state = "failed"
 		marker = "✗"
 	}
-	details := summarizeToolArgs(name, args)
+	details := chromeText(summarizeToolArgs(name, args))
 	if eventErr != nil {
 		if failure := summarizeActivityValue(eventErr); failure != "" {
 			details = "error=" + failure
@@ -693,6 +748,11 @@ func summarizeToolArgs(name string, value any) string {
 		return summarizeActivityValue(value)
 	}
 	switch name {
+	case "file_write", "file_edit", "file_patch":
+		if path, _ := args["path"].(string); path != "" {
+			return compactPath(path)
+		}
+		return ""
 	case "file_read":
 		path, _ := args["path"].(string)
 		details := compactPath(path)
@@ -715,6 +775,9 @@ func summarizeToolArgs(name string, value any) string {
 		return SummarizeArgs(fmt.Sprintf("%s  /%s/", compactPath(path), pattern))
 	case "shell", "shell_auto":
 		command, _ := args["command"].(string)
+		if why, _ := args["description"].(string); strings.TrimSpace(why) != "" {
+			return SummarizeArgs(why + "  ·  " + command)
+		}
 		return SummarizeArgs(command)
 	case orchestrator.ExitPlanModeToolName:
 		plan, _ := args["plan"].(string)
@@ -754,24 +817,28 @@ func summarizeActivityValue(value any) string {
 // leaving assistant prose and code flush left for terminal selection.
 func renderUserTurn(text string, width int) string {
 	text = boundedTextTail(text, maxItemRenderBytes, maxViewportLines)
-	label := styleUserPrefix.Render("❯ you")
-	if !strings.ContainsRune(text, '\n') && (width <= 0 || ansi.StringWidth(label)+2+ansi.StringWidth(text) <= width) {
-		return label + "  " + text
+	if width < 5 {
+		return wrapText(text, width)
 	}
-	return truncateToWidth(label, width) + "\n" + indentLines(wrapText(text, max(1, width-2)), styleUserPrefix.Render("│ "))
+	// Match the composer's inset. A gutter carries the turn boundary across
+	// wrapped lines without printing a role header above every message.
+	body := wrapText(ansi.Strip(text), width-4)
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		marker := "│"
+		if i == 0 {
+			marker = "❯"
+		}
+		lines[i] = " " + styleLogoAccent.Render(marker) + " " + styleBold.Render(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
-// RenderTurnHeader uses a short rule so headings don't compete with the composer.
-func RenderTurnHeader(icon, name string, nameStyle terminalStyle, width int) string {
-	label := nameStyle.Render(icon + " " + name)
-	if width <= 0 {
-		return label
+func assistantHeader(name string, width int) string {
+	if name == "chronos-code" || name == "" {
+		return ""
 	}
-	remaining := width - ansi.StringWidth(label) - 2
-	if remaining < 3 {
-		return ansi.Truncate(label, width, "…")
-	}
-	return label + styleSeparator.Render("  "+strings.Repeat("─", min(remaining, 12)))
+	return ansi.Truncate(styleAgentName.Render("  ↳ "+chromeText(name)), width, "…") + "\n"
 }
 
 // RenderFileWriteDiff renders a file_write tool call as a compact diff:

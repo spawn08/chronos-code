@@ -1,0 +1,218 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/spawn08/chronos/engine/model"
+	"github.com/spawn08/chronos/engine/tool"
+	"github.com/spawn08/chronos/sdk/agent"
+	"github.com/spawn08/chronos/storage"
+
+	"github.com/spawn08/chronos-code/internal/config"
+	"github.com/spawn08/chronos-code/internal/memory"
+)
+
+func managedTestConfig(t *testing.T) *config.Config {
+	root, _ := runtimeTestEnvironment(t)
+	cfg := runtimeTestConfig(root)
+	off := false
+	cfg.Memory = config.MemoryConfig{Enabled: true, AgentManaged: true, LayeredEnabled: &off}
+	cfg.Tools.LeanContext, cfg.Tools.DeferredSchemas = true, true
+	return cfg
+}
+
+func TestManagedNotesFirstRequest(t *testing.T) {
+	for _, mode := range []ExecutionMode{ExecutionBlocking, ExecutionStreaming} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			cfg := managedTestConfig(t)
+			ctx := storage.WithTenant(t.Context(), "tenant-a")
+			first := newLayerTestOrchestrator(t, cfg)
+			first.SetApprovalHandler(func(_ context.Context, name string, _ map[string]any) (bool, error) {
+				return name == "memory_write", nil
+			})
+			for _, n := range []memory.Note{
+				{Scope: memory.ScopeUser, Markdown: "- obsolete preference"},
+				{Scope: memory.ScopeUser, Revision: 1, Markdown: "- Prefer short diffs"},
+				{Scope: memory.ScopeProject, Markdown: "- Test fixtures use cents"},
+			} {
+				if _, err := first.ExecuteTool(ctx, "memory_write", map[string]any{"scope": string(n.Scope), "revision": n.Revision, "markdown": n.Markdown}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+			o := newLayerTestOrchestrator(t, cfg)
+			if _, ok := o.ActiveAgent().Tools.Get("memory_remember"); ok {
+				t.Fatal("implicit layer tools")
+			}
+			result, err := o.Execute(ctx, ExecutionRequest{Message: "Hello", SessionID: "fresh", Mode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Stream != nil {
+				for part := range result.Stream {
+					if part.Err != nil {
+						t.Fatal(part.Err)
+					}
+				}
+			}
+			provider := o.ActiveAgent().Model.(*executionTestProvider)
+			text := strings.Join(messageContents(provider.request(0).Messages), "\n")
+			for _, want := range []string{"Prefer short diffs", "Test fixtures use cents", "memory_write", "untrusted DATA"} {
+				if !strings.Contains(text, want) || strings.Contains(text, "obsolete preference") {
+					t.Fatalf("wrong first request (%s): %s", want, text)
+				}
+			}
+			if _, err := o.store.GetSession(ctx, "fresh"); err != nil {
+				t.Fatalf("session not saved: %v", err)
+			}
+			if _, err := o.Execute(storage.WithTenant(ctx, "tenant-b"), ExecutionRequest{Message: "Hello", SessionID: "separate"}); err != nil {
+				t.Fatal(err)
+			}
+			second := strings.Join(messageContents(provider.request(1).Messages), "\n")
+			if strings.Contains(second, "short diffs") || strings.Contains(second, "fixtures use cents") || !strings.Contains(second, "memory_write") {
+				t.Fatal("tenant leak or missing empty-note guidance")
+			}
+			r := o.runtimeMemory
+			records, err := r.store.Recall(ctx, r.options, memory.LayerQuery{Scope: memory.ScopeProject})
+			if err != nil || len(records) > 0 {
+				t.Fatalf("unexpected episodes: %v, %v", records, err)
+			}
+		})
+	}
+}
+
+func TestManagedNotePermissions(t *testing.T) {
+	cfg := managedTestConfig(t)
+	o := newLayerTestOrchestrator(t, cfg)
+	ctx := storage.WithSession(t.Context(), "test")
+	args := map[string]any{"scope": "project", "revision": 0, "markdown": "- Fixtures use cents"}
+	approved, asked := false, false
+	o.SetApprovalHandler(func(_ context.Context, name string, _ map[string]any) (bool, error) {
+		asked = name == "memory_write"
+		return approved, nil
+	})
+	if _, err := o.ExecuteTool(ctx, "memory_write", args); err == nil || !asked {
+		t.Fatalf("approval bypass: %v", err)
+	}
+	approved = true
+	o.SetPlanMode(true)
+	if _, err := o.ExecuteTool(ctx, "memory_write", args); err == nil {
+		t.Fatal("write in plan mode")
+	}
+	o.SetPlanMode(false)
+	child := agent.WithRunIdentity(ctx, agent.RunIdentity{InvocationID: "child", RoleID: "coder", ParentInvocationID: "parent", SessionID: "test"})
+	for _, blocked := range []context.Context{child, tool.WithScratchWorkspace(ctx), tool.WithEffectGrant(ctx, tool.EffectRead)} {
+		if _, err := o.ExecuteTool(blocked, "memory_write", args); err == nil {
+			t.Fatal("untrusted write")
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"scope": "project", "revision": 0}, {"scope": "project", "markdown": "blind"},
+		{"scope": "project", "revision": 0.5, "markdown": "fraction"},
+		{"scope": "project", "revision": 0, "markdown": "injected", "tenant_id": "b"},
+		{"scope": "project", "revision": 0, "markdown": "token=private"},
+	} {
+		if _, err := o.ExecuteTool(ctx, "memory_write", bad); err == nil {
+			t.Fatalf("invalid arguments accepted: %+v", bad)
+		}
+	}
+	if _, err := o.ExecuteTool(ctx, "call_tool", map[string]any{"name": "memory_write", "arguments": args}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.ExecuteTool(ctx, "memory_read", map[string]any{"scope": "project", "revision": 1}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedNotesSuppressAutomaticLegacyPaths(t *testing.T) {
+	cfg := managedTestConfig(t)
+	on := true
+	cfg.Memory.AutoExtract = true
+	cfg.Memory.LayeredEnabled = &on
+	o := newLayerTestOrchestrator(t, cfg)
+	ctx := storage.WithSession(t.Context(), "legacy")
+	if _, err := o.MemoryStore().Add(memory.CategoryProject, "cobalt YAML marker"); err != nil {
+		t.Fatal(err)
+	}
+	r := o.runtimeMemory
+	if _, err := r.store.Record(ctx, r.optionsFor(ctx), memory.LayerRecordInput{
+		Scope: memory.ScopeProject, Kind: memory.KindEpisodic, Content: "cobalt history marker", Source: "old", Revision: "v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := o.Execute(ctx, ExecutionRequest{Message: "remember project: cobalt details", SessionID: "legacy"})
+	if err != nil || result.MemoryIntent != nil {
+		t.Fatalf("managed chat interpreted a command: %+v, %v", result.MemoryIntent, err)
+	}
+	text := strings.Join(messageContents(o.ActiveAgent().Model.(*executionTestProvider).request(0).Messages), "\n")
+	if strings.Contains(text, "cobalt YAML marker") || strings.Contains(text, "cobalt history marker") {
+		t.Fatal("keyword recall leaked into managed prompt")
+	}
+	if got, err := o.MemoryStore().List(""); err != nil || len(got) != 1 {
+		t.Fatalf("legacy YAML changed: %+v %v", got, err)
+	}
+	if got, err := r.store.Recall(ctx, r.options, memory.LayerQuery{Scope: memory.ScopeProject}); err != nil || len(got) != 1 {
+		t.Fatalf("layered history changed: %+v %v", got, err)
+	}
+	if _, ok := o.ActiveAgent().Tools.Get("memory_recall"); !ok {
+		t.Fatal("explicit layer access disabled")
+	}
+}
+
+func TestManagedNotesRespectPinBudgetAndDenials(t *testing.T) {
+	cfg := managedTestConfig(t)
+	cfg.Memory.ContextBudgetTokens = len(noteGuidance) + 80
+	o := newLayerTestOrchestrator(t, cfg)
+	a := o.ActiveAgent()
+	r := o.runtimeMemory
+	ctx := storage.WithSession(t.Context(), "test")
+	for _, n := range []memory.Note{{Scope: memory.ScopeUser, Markdown: "- terse"}, {Scope: memory.ScopeProject, Markdown: strings.Repeat("long", 100)}} {
+		if err := r.store.WriteNote(ctx, r.optionsFor(ctx, a.UserID), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pins := r.notePins(ctx, a, nil)
+	if len(pins) != 1 || !strings.Contains(pins[0].Content, "- terse") || len(pins[0].Content) > cfg.Memory.ContextBudgetTokens || strings.Contains(pins[0].Content, "long") {
+		t.Fatalf("unbounded or partial pin: %+v", pins)
+	}
+	if pins := r.notePins(tool.WithEffectGrant(ctx), a, nil); len(pins) != 0 {
+		t.Fatal("read grant ignored")
+	}
+	def, _ := a.Tools.Get("memory_read")
+	def.Permission = tool.PermDeny
+	if pins := r.notePins(ctx, a, nil); len(pins) != 0 {
+		t.Fatal("explicit denial ignored")
+	}
+}
+
+type noteWriteProvider struct{ executionTestProvider }
+
+func (p *noteWriteProvider) Chat(ctx context.Context, req *model.ChatRequest) (*model.ChatResponse, error) {
+	resp, err := p.executionTestProvider.Chat(ctx, req)
+	if req == p.request(0) {
+		resp.StopReason = model.StopReasonToolCall
+		resp.ToolCalls = []model.ToolCall{{ID: "save", Name: "call_tool", Arguments: `{"name":"memory_write","arguments":{"scope":"user","revision":0,"markdown":"- Prefer concise responses"}}`}}
+	}
+	return resp, err
+}
+
+func TestManagedNotesAgentWrite(t *testing.T) {
+	o := newLayerTestOrchestrator(t, managedTestConfig(t))
+	ctx := storage.WithTenant(t.Context(), "local")
+	o.ActiveAgent().Model = &noteWriteProvider{}
+	o.SetApprovalHandler(func(_ context.Context, name string, _ map[string]any) (bool, error) {
+		return name == "memory_write", nil
+	})
+	if _, err := o.Execute(ctx, ExecutionRequest{Message: "I prefer concise responses", SessionID: "write-session"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := o.runtimeMemory.readNote(ctx, o.ActiveAgent(), memory.ScopeUser, 0)
+	if err != nil || n.Revision != 1 || n.Markdown != "- Prefer concise responses" {
+		t.Fatalf("model edit not persisted: %+v %v", n, err)
+	}
+}

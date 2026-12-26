@@ -325,7 +325,7 @@ func (m *appModel) submitWizardInput() (tea.Model, tea.Cmd) {
 // matching renderApprovalModal's chrome.
 func (m *appModel) renderWizardModal() string {
 	body := styleHeader.Render(m.wizard.title()) + "\n\n" + m.wizard.View()
-	width := m.width - inputBoxBorderWidth
+	width := m.width
 	if width < 1 {
 		width = 1
 	}

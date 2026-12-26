@@ -129,6 +129,9 @@ func Classify(err error) *Classified {
 func classifyAPIError(apiErr *model.APIError, original error) *Classified {
 	body := strings.ToLower(apiErr.Body)
 
+	if apiErr.StatusCode == 403 && htmlPage(body) {
+		return htmlDenied(original)
+	}
 	switch {
 	case apiErr.StatusCode == 529 || strings.Contains(body, "overloaded"):
 		return &Classified{
@@ -252,8 +255,20 @@ func classifyAPIError(apiErr *model.APIError, original error) *Classified {
 	}
 }
 
+func htmlPage(body string) bool {
+	return strings.Contains(body, "<html") || strings.Contains(body, "<!doctype html") || strings.Contains(body, "<body")
+}
+
+func htmlDenied(err error) *Classified {
+	return &Classified{Category: CategoryAuth, Original: err, Message: "Access denied (403). The provider or network gateway returned an HTML page. Check the endpoint, deployment permissions and network access."}
+}
+
 func classifyByMessage(err error) *Classified {
 	msg := strings.ToLower(err.Error())
+
+	if strings.Contains(msg, "403") && htmlPage(msg) {
+		return htmlDenied(err)
+	}
 
 	switch {
 	case strings.Contains(msg, "overloaded"):

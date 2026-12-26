@@ -37,6 +37,7 @@ Everything you'd normally tune in code lives in YAML: agents, skills, guardrails
 
 | | |
 |---|---|
+| **Native terminal** | Search the transcript with `Ctrl+F`, steer a running turn or use `!` for a local command. Windows uses PowerShell or `cmd`, without requiring `sh`. |
 | 🧩 **YAML-first** | Agents, skills, guardrails, security policy, routing, and MCP servers are declared in YAML, not Go. |
 | 🤝 **Primary agent + specialists** | `chronos-code` owns the conversation. Specialists run via `spawn_subagent` or `@agent_id`. |
 | 🕸️ **Code graph** | Go via `go/parser`, plus 17 languages through a pure-Go tree-sitter runtime, with cross-repo federation. Included in every build. |

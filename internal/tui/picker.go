@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/spawn08/chronos-code/internal/modelinfo"
 	"github.com/spawn08/chronos/storage"
@@ -315,10 +316,14 @@ func (p *picker) View(visible int) string {
 	p.ensureVisible(visible)
 
 	var b strings.Builder
-	b.WriteString(styleHeader.Render(p.heading))
+	b.WriteString(styleBold.Render(chromeText(p.heading)))
 	b.WriteString("\n")
 	if p.filterable {
-		b.WriteString(styleDim.Render("filter: ") + p.filter + "▏\n")
+		query := workspaceLabel(p.filter)
+		if query == "" {
+			query = styleDim.Render("Type to filter…")
+		}
+		b.WriteString(styleLogoAccent.Render("❯ ") + query + "▏\n")
 	}
 	b.WriteString("\n")
 	if len(p.items) == 0 {
@@ -334,15 +339,21 @@ func (p *picker) View(visible int) string {
 	if end > len(p.items) {
 		end = len(p.items)
 	}
+	column := 0
+	for i := p.scrollOffset; i < end; i++ {
+		column = max(column, min(30, ansi.StringWidth(p.items[i].label)))
+	}
 	for i := p.scrollOffset; i < end; i++ {
 		it := p.items[i]
 		marker := "  "
+		name := chromeText(it.label)
 		if i == p.idx {
-			marker = styleAgentName.Render("→ ")
+			marker = styleLogoAccent.Render("❯ ")
+			name = styleBold.Render(name)
 		}
-		line := marker + it.label
+		line := marker + name
 		if it.hint != "" {
-			line += styleDim.Render(" · " + it.hint)
+			line += styleDim.Render(strings.Repeat(" ", max(2, column-ansi.StringWidth(name)+3)) + chromeText(it.hint))
 		}
 		b.WriteString(line + "\n")
 	}

@@ -152,13 +152,13 @@ func TestExecuteSubagentStreamReturnsFinalMessage(t *testing.T) {
 func TestEnvironmentLineReportsGitRepository(t *testing.T) {
 	now := time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC)
 	root := t.TempDir()
-	if line := environmentLine(root, now); !strings.Contains(line, "date=2026-09-27") || !strings.Contains(line, "git_repository=false") {
+	if line := environmentLine(t.Context(), root, nil, now); !strings.Contains(line, "date: 2026-09-27") || !strings.Contains(line, "git repository: none") {
 		t.Fatalf("environmentLine = %q", line)
 	}
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if line := environmentLine(root, now); !strings.Contains(line, "git_repository=true") {
+	if line := environmentLine(t.Context(), root, nil, now); !strings.Contains(line, "git repository: "+contextPath(root)) {
 		t.Fatalf("environmentLine = %q", line)
 	}
 }

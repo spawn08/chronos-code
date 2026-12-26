@@ -134,7 +134,17 @@ func isLayerMemoryTool(name string) bool {
 	}
 }
 
+// Managed notes use ordinary, permission-checked tools, never text commands.
+func (o *Orchestrator) parseMemoryIntent(message string) (memory.Intent, bool, error) {
+	if o.cfg != nil && o.cfg.Memory.AgentManaged {
+		return memory.Intent{}, false, nil
+	}
+	return memory.ParseIntent(message)
+}
+
 type runtimeMemory struct {
+	managed bool
+	layers  bool
 	store   *memory.LayerStore
 	options memory.LayerOptions
 	mu      sync.Mutex
@@ -144,7 +154,9 @@ type runtimeMemory struct {
 }
 
 func setupRuntimeMemory(ctx context.Context, cfg *config.Config, paths config.ProjectPaths, agents map[string]*agent.Agent) (*runtimeMemory, error) {
-	if !cfg.Memory.Enabled || !cfg.Memory.LayeredMemoryEnabled() {
+	// Nil enables layers only for pre-managed programmatic callers.
+	layers := cfg.Memory.LayeredMemoryEnabled() && (!cfg.Memory.AgentManaged || cfg.Memory.LayeredEnabled != nil)
+	if !cfg.Memory.Enabled || cfg.Ephemeral || (!cfg.Memory.AgentManaged && !layers) {
 		return nil, nil
 	}
 	// ProjectPaths.MemoryDB is project-local. User/org partitions must instead
@@ -169,32 +181,37 @@ func setupRuntimeMemory(ctx context.Context, cfg *config.Config, paths config.Pr
 	if options.Budget.MaxRecords == 0 {
 		options.Budget.MaxRecords = 5
 	}
+	if err := options.Validate(); err != nil {
+		return nil, err
+	}
 	store, err := memory.OpenLayerStore(ctx, filepath.Join(home, "memory.db"))
 	if err != nil {
 		return nil, err
 	}
-	r := &runtimeMemory{store: store, options: options, stop: make(chan struct{})}
-	if len(agents) == 0 {
-		if _, err := memory.LayerTools(store, options); err != nil {
-			_ = store.Close()
-			return nil, err
-		}
-	}
+	r := &runtimeMemory{managed: cfg.Memory.AgentManaged, layers: layers, store: store, options: options, stop: make(chan struct{})}
 	for _, a := range agents {
 		userID := a.UserID
-		definitions, err := memory.SessionLayerTools(store, r.optionsFor(ctx, userID))
-		if err != nil {
-			_ = store.Close()
-			return nil, fmt.Errorf("memory options for agent %s: %w", a.ID, err)
+		if r.layers {
+			definitions, err := memory.SessionLayerTools(store, r.optionsFor(ctx, userID))
+			if err != nil {
+				_ = store.Close()
+				return nil, fmt.Errorf("memory options for agent %s: %w", a.ID, err)
+			}
+			for _, definition := range definitions {
+				a.Tools.Register(definition)
+			}
 		}
-		for _, definition := range definitions {
-			a.Tools.Register(definition)
+		if r.managed {
+			r.installNoteTools(a)
 		}
 		previous := a.ContextPinsFn
 		a.ContextPinsFn = func(ctx context.Context) []model.Message {
 			var pins []model.Message
 			if previous != nil {
 				pins = previous(ctx)
+			}
+			if r.managed {
+				return r.notePins(ctx, a, pins)
 			}
 			if pin := r.recallPin(ctx, userID); pin != "" {
 				pins = append(pins, model.Message{Role: model.RoleSystem, Content: pin, TurnScoped: true})
@@ -254,7 +271,7 @@ func boundedMemoryText(text string, maxBytes int) string {
 }
 
 func (r *runtimeMemory) recordEpisode(ctx context.Context, request, outcome string, executionErr error) {
-	if r == nil {
+	if r == nil || r.managed {
 		return
 	}
 	if _, durable := execution.OperationLeaseFromContext(ctx); durable {
@@ -342,7 +359,7 @@ func (r *runtimeMemory) observeStream(ctx context.Context, input <-chan *model.C
 					}
 					return
 				}
-				if response != nil {
+				if response != nil && r != nil && !r.managed {
 					if response.Err != nil {
 						executionErr = response.Err
 					}

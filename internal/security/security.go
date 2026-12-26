@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -258,19 +259,29 @@ func (g *Guard) checkShellArgs(args map[string]any, requireAllowlisted bool) err
 		return nil
 	}
 
-	lowerCmd := strings.ToLower(command)
-	for _, pattern := range g.policy.DeniedPatterns {
-		if strings.Contains(lowerCmd, strings.ToLower(pattern)) {
-			return fmt.Errorf("security: shell command denied (matches denied pattern %q)", pattern)
+	analysis := analyzeShellCommand(command)
+	deniedInputs := []string{command}
+	if runtime.GOOS == "windows" {
+		deniedInputs = append(deniedInputs, analysis.segments...)
+	}
+	for _, input := range deniedInputs {
+		lower := strings.ToLower(input)
+		for _, pattern := range g.policy.DeniedPatterns {
+			if strings.Contains(lower, strings.ToLower(pattern)) {
+				return fmt.Errorf("security: shell command denied (matches denied pattern %q)", pattern)
+			}
 		}
 	}
 
-	for _, segment := range analyzeShellCommand(command).segments {
+	for _, segment := range analysis.segments {
 		if pattern := firstMatchingRegex(g.policy.neverAllow, segment); pattern != nil {
 			return fmt.Errorf("security: shell command denied (matches never_allow pattern %q)", pattern.String())
 		}
 	}
 
+	if runtime.GOOS == "windows" && requireAllowlisted && analysis.ambiguous {
+		return fmt.Errorf("security: automatic shell requires a simple Windows command")
+	}
 	if requireAllowlisted && !g.shellCommandAllowed(command) {
 		return fmt.Errorf("security: shell command %q is not in the allowed_commands list", firstShellCommand(command))
 	}

@@ -15,7 +15,7 @@ func TestBackgroundShellTenantIsolation(t *testing.T) {
 	shells := NewBackgroundShells(t.TempDir())
 	defer shells.Close()
 	ctx := storage.WithTenant(storage.WithSession(context.Background(), "same-session"), "owner")
-	out, err := NewBackgroundShellTool(t.TempDir(), time.Minute, nil, shells).Handler(ctx, map[string]any{"command": "sleep 30", "block_until_ms": 0})
+	out, err := NewBackgroundShellTool(t.TempDir(), time.Minute, nil, shells).Handler(ctx, map[string]any{"command": nativeTestCommand("sleep 30", "Start-Sleep 30", "ping -n 31 127.0.0.1 >nul"), "block_until_ms": 0})
 	if err != nil {
 		t.Fatal(err)
 	}

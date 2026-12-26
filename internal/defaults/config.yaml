@@ -28,12 +28,16 @@ tools:
 memory:
   enabled: true
   backend: "yaml"
-  # Explicit notes only. Opt in to recording outcomes and cross-project layers.
+  # Curated Markdown notes; no automatic task history or keyword recall.
+  agent_managed: true
   layered_enabled: false
-  auto_extract: true
+  auto_extract: false
 
 router:
   enabled: true
+  # Skip speculative delegation hints and prose-driven continuation calls.
+  # Explicit planning, unfinished plan items and check failures still apply.
+  agent_led: true
   # Used only by /think auto or --thinking auto.
   adaptive_effort:
     low: low

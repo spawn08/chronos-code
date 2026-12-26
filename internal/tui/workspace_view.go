@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"path/filepath"
+	"os"
 	"strings"
 	"unicode"
 
@@ -18,91 +18,128 @@ func workspaceLabel(value string) string {
 	}, ansi.Strip(value))
 }
 
-// headerLine allocates room for the session first, then the project, then
-// the branch. Long absolute paths belong in /workspace, not every frame.
+// Keep the project end of a path on screen, including on Windows. This runs
+// only when the workspace row's cache key changes, never on spinner ticks.
+func fitWorkspace(dir string, width int) string {
+	if width < 1 {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if dir == home || strings.HasPrefix(dir, home+string(os.PathSeparator)) {
+			dir = "~" + dir[len(home):]
+		}
+	}
+	dir = workspaceLabel(dir)
+	if ansi.StringWidth(dir) <= width {
+		return dir
+	}
+	for i, r := range dir {
+		if (r == '/' || r == '\\') && ansi.StringWidth(dir[i:])+1 <= width {
+			return "…" + dir[i:]
+		}
+	}
+	return ansi.TruncateLeft(dir, ansi.StringWidth(dir)-width+1, "…")
+}
+
+// Below the composer, put the checkout first and keep session identity on
+// the opposite edge. No synchronous Git calls on the rendering path.
 func headerLine(width int, agent, dir, branch, sid string) string {
 	if width <= 0 {
 		return ""
 	}
-	title := " ◆ chronos-code"
-	if agent != "chronos-code" {
-		title = " ◆ " + workspaceLabel(agent)
-	}
-	session := ""
-	if sid != "" && width >= 40 {
-		session = "session " + workspaceLabel(sid)
-		space := width - ansi.StringWidth(title) - 7
-		reserve := min(max(0, space-11), ansi.StringWidth(filepath.Base(dir)), 20)
-		session = ansi.Truncate(session, max(0, space-reserve), "…")
-	}
-	project := workspaceLabel(filepath.Base(dir))
 	branch = workspaceLabel(branch)
-	if dir != "" && project != "." && project != "/" {
-		available := width - ansi.StringWidth(title) - ansi.StringWidth(session) - 7
-		if available >= 6 {
-			title += "  /  " + ansi.Truncate(project, available, "…")
-			spare := width - ansi.StringWidth(title) - ansi.StringWidth(session) - 7
-			if spare >= 8 && branch != "" {
-				title += "  ⎇  " + ansi.Truncate(branch, spare, "…")
-			}
-		}
+	prefix := "Branch: "
+	switch branch {
+	case "":
+		prefix, branch = "", "No branch found"
+	case "detached":
+		prefix, branch = "", "detached HEAD"
 	}
-	title = ansi.Truncate(title, width, "…")
-	pad := max(0, width-ansi.StringWidth(title)-ansi.StringWidth(session)-1)
-	return styleHeaderBar.Width(width).Render(title + strings.Repeat(" ", pad) + session)
+	if ansi.StringWidth(prefix+branch)+18 > width {
+		prefix = ""
+	}
+	right := ""
+	if sid != "" && width >= 40 {
+		identity := "session " + workspaceLabel(sid)
+		if width < 96 {
+			identity = "session " + ansi.Truncate(strings.TrimPrefix(workspaceLabel(sid), "sess_"), 7, "…")
+		}
+		if width >= 80 {
+			identity = workspaceLabel(agent) + "  ·  " + identity
+		}
+		right = styleDim.Render(ansi.Truncate(identity, width/2, "…") + " ")
+	}
+	room := width - ansi.StringWidth(right)
+	if dir != "" && room >= 24 {
+		branch = ansi.Truncate(branch, max(6, room-ansi.StringWidth(prefix)-20), "…")
+	}
+	left := styleDim.Render("  "+prefix) + styleAgentName.Render(branch)
+	if spare := room - ansi.StringWidth(left) - 6; spare >= 4 && dir != "" {
+		left += styleDim.Render("  ·  " + fitWorkspace(dir, spare))
+	}
+	return chromeRow(ansi.Truncate(left, room, "…"), right, width)
+}
+
+// Six pixel rows in three terminal lines. Leave the first word in the
+// terminal's own foreground so the lettering works on either background.
+var wordmark = [][2]string{
+	{"▄▀▀▀▀ █   █ █▀▀▀▄ ▄▀▀▀▄ █▄  █ ▄▀▀▀▄ ▄▀▀▀▀", "▄▀▀▀▀ ▄▀▀▀▄ █▀▀▀▄ █▀▀▀▀"},
+	{"█     █▀▀▀█ █▄▄▄▀ █   █ █ ▀▄█ █   █ ▀▀▀▀▄", "█     █   █ █   █ █▀▀▀ "},
+	{"▀▄▄▄▄ █   █ █  ▀▄ ▀▄▄▄▀ █   █ ▀▄▄▄▀ ▄▄▄▄▀", "▀▄▄▄▄ ▀▄▄▄▀ █▄▄▄▀ █▄▄▄▄"},
+}
+
+// Switch the whole mark at once: never wrap or ellipsize individual letters.
+func launchTitle(width, height int) []string {
+	const gap = "   "
+	span := ansi.StringWidth(wordmark[0][0] + gap + wordmark[0][1])
+	if width < span+4 || height < 10 {
+		title := styleLogoAccent.Render(">_") + "  " + styleBold.Render("Chronos Code")
+		return []string{strings.Repeat(" ", max(0, (width-ansi.StringWidth(title))/2)) + title}
+	}
+	indent := strings.Repeat(" ", (width-span)/2)
+	rows := make([]string, len(wordmark))
+	for i, pair := range wordmark {
+		rows[i] = indent + pair[0] + gap + styleLogoAccent.Render(pair[1])
+	}
+	return rows
 }
 
 // The launch view is visual only. It never enters session history, copy,
 // model input or a transcript containing actual work.
 func (m *appModel) startView() string {
-	if m.sending || m.workInProgress() || m.viewportFrozen || m.picker != nil || m.approval != nil || m.wizard != nil || m.searching || len(m.blocks) != 1 || len(m.blockSources) != 1 || m.blockSources[0] == nil || m.announcedSession == "" || m.blockSources[0].system != sessionResumeHint(m.announcedSession) {
+	if m.workInProgress() || m.viewportFrozen || m.picker != nil || m.approval != nil || m.wizard != nil || m.searching || len(m.blocks) != 1 || len(m.blockSources) != 1 || m.blockSources[0] == nil || m.announcedSession == "" || m.blockSources[0].system != sessionResumeHint(m.announcedSession) {
 		return ""
 	}
 	w, h := m.viewport.Width(), m.viewport.Height()
-	if w < 35 || h < 6 {
+	if w < 24 || h < 4 {
 		return ""
 	}
-	actions := [][2]string{{"@", "Attach a file or mention an agent"}, {"/plan on", "Review a plan before editing"}, {"/session list", "Continue an earlier conversation"}, {"ctrl+p", "Find commands by name or purpose"}}
-	title := "What would you like to build?"
+	lines := launchTitle(w, h)
+	action, hint := "@file", "Add a file to your message"
 	if !m.authSignedIn {
-		title = "Connect a model to get started"
-		actions[0] = [2]string{"/login", "Sign in or configure a provider"}
-	} else if m.orch.PlanMode() {
-		title = "Plan before editing"
-		actions[1] = [2]string{"/plan off", "Leave plan mode"}
+		action, hint = "/login", "Connect a model"
 	}
-	if w < 52 {
-		actions[0][1] = "Mention a file"
-		if !m.authSignedIn {
-			actions[0][1] = "Connect a model"
-		}
-		actions[1][1] = "Review first"
-		if m.orch.PlanMode() {
-			actions[1] = [2]string{"/plan off", "Exit plan mode"}
-		}
+	plan, planHint := "/plan on", "Review a plan before editing"
+	if m.orch.PlanMode() {
+		plan, planHint = "/plan off", "Leave plan mode"
 	}
-	if w < 52 || h < 9 {
-		actions = actions[:2]
+	lines = append(lines, "")
+	if len(lines) > 2 {
+		lines = append(lines, "")
 	}
-	indent := strings.Repeat(" ", min(4, max(1, (w-47)/2)))
-	lines := []string{styleHeader.Render(title), ""}
-	for _, a := range actions {
-		lines = append(lines, styleAgentName.Render(a[0])+strings.Repeat(" ", 15-len(a[0]))+styleDim.Render(a[1]))
+	shortcuts := [][2]string{{action, hint}, {plan, planHint}, {"/session list", "Resume a conversation"}, {"!command", "Run in this workspace"}, {"ctrl+p", "Find a command"}}
+	const keyWidth = 13
+	const gap = "   "
+	maxHint := 0
+	for _, row := range shortcuts {
+		maxHint = max(maxHint, ansi.StringWidth(row[1]))
 	}
-	if h >= 12 && w >= 64 {
-		lines = append(lines, "", styleDim.Render("Resume   chronos-code --resume "+m.announcedSession))
+	indent := strings.Repeat(" ", max(2, (w-keyWidth-len(gap)-maxHint)/2))
+	for _, row := range shortcuts {
+		key := strings.Repeat(" ", keyWidth-ansi.StringWidth(row[0])) + styleAgentName.Render(row[0])
+		lines = append(lines, ansi.Truncate(indent+key+gap+styleDim.Render(row[1]), w-1, "…"))
 	}
-	var b strings.Builder
-	top := (h - len(lines)) / 3
-	for row := 0; row < h; row++ {
-		if row > 0 {
-			b.WriteByte('\n')
-		}
-		i := row - top
-		if i >= 0 && i < len(lines) && lines[i] != "" {
-			b.WriteString(indent)
-			b.WriteString(ansi.Truncate(lines[i], w-len(indent), "…"))
-		}
-	}
-	return b.String()
+	rows := make([]string, h)
+	copy(rows[max(0, (h-len(lines))/3):], lines)
+	return strings.Join(rows, "\n")
 }

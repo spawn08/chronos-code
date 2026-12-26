@@ -63,7 +63,9 @@ model:
 Put the file in `~/.chronos-code/agents/` instead to apply it to all your projects.
 
 :::note Using a provider other than Anthropic
-The specialists keep their Anthropic models unless you change them. If you only have credentials for another provider, update the `model:` block in each agent file you use. Otherwise delegated work to that specialist will fail to authenticate.
+When you select a primary model, `@agent`, `/agent`, and delegated tasks use that same connection. You don't need to edit every specialist file. A specialist with an explicit model in your YAML keeps its own selection. Run `/agents` to check each role's provider and model.
+
+For Azure OpenAI, use `/login` and select Azure. Enter the **deployment name**, not the base model name. If you skipped it, use `/model azure <deployment>` after login. The saved deployment is restored on restart even if another provider is signed in. Explicit CLI options, `CHRONOS_CODE_PROVIDER` / `CHRONOS_CODE_MODEL`, and a primary YAML model take precedence. `AZURE_OPENAI_DEPLOYMENT` overrides the saved deployment.
 :::
 
 `defaults.model` in `config.yaml` only applies to agents that don't set a model of their own, such as custom agents you write without a `model:` block.
@@ -113,6 +115,10 @@ Keep keys out of committed files. In order of preference:
 3. **A reference in YAML**, when a config file must name the key: `api_key: "${MY_KEY_VARIABLE}"`.
 
 `chronos-code whoami` shows which credential is being used. `chronos-code logout <provider>` removes a stored one.
+
+## Workflow decisions
+
+`router.agent_led` defaults to `true`. The active agent decides when to plan and when to call a specialist. Set it to `false` to restore advisory routing hints and follow-up prompts triggered by final-answer wording. This is independent of `/plan on`, approvals and automatic reasoning effort.
 
 ## Thinking
 
@@ -223,8 +229,9 @@ session:
 
 memory:
   enabled: true             # false: don't save or recall memories
-  layered_enabled: false    # opt in to database-backed outcome memory
-  auto_extract: true        # allow "remember: ..." messages in chat
+  agent_managed: true       # curate short user and project notes
+  layered_enabled: false    # opt in to explicit layer tools
+  auto_extract: false       # legacy chat commands when agent_managed is false
 ```
 
 Sessions are stored per project under `~/.chronos-code/projects/`. Manage them with `chronos-code session list | delete <id> | export <id> <file>`.

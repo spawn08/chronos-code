@@ -2,6 +2,7 @@ package security
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -86,6 +87,9 @@ func (w *CaptureWriter) appendPartial(p []byte) {
 
 func (w *CaptureWriter) commitPartial() {
 	line := string(w.partial)
+	if runtime.GOOS == "windows" {
+		line = strings.TrimSuffix(line, "\r") // native CRLF, including split writes
+	}
 	if w.count < CaptureLineLimit {
 		index := (w.start + w.count) % CaptureLineLimit
 		w.lines[index] = line

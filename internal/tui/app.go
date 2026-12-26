@@ -38,19 +38,12 @@ import (
 	"github.com/spawn08/chronos-code/internal/security"
 )
 
-// Layout constants for the fixed chrome around the scrollback viewport: the
-// one-line title bar, the input textarea's visible row count plus the
-// rounded border it's wrapped in (top + bottom line, styleInputBox) and its
-// horizontal padding (styleInputBox's Padding(0,1)), and the one-line status
-// bar footer. inputBoxBorderWidth/inputBoxPaddingWidth mirror styleInputBox's
-// own border/padding so the textarea's content width and the box's outer
-// Width() call stay derived from the same numbers instead of separate magic
-// constants that can drift out of sync.
+// The workspace and status rows sit below the composer. Its two rules are
+// included in bottomView, not charged against the transcript twice.
 const (
-	headerHeight         = 1
+	workspaceHeight      = 1
 	minInputRows         = 1
 	maxInputRows         = 8
-	inputBoxBorderWidth  = 2 // rounded border, left + right
 	inputBoxPaddingWidth = 2 // styleInputBox.Padding(0, 1), left + right
 	statusHeight         = 1
 	maxTranscriptBytes   = 4 << 20
@@ -66,10 +59,11 @@ const (
 // pendingApproval mirrors an in-flight approvalRequestMsg while the modal is
 // shown; resolved by handleApprovalKey.
 type pendingApproval struct {
-	toolName string
-	args     map[string]any
-	resp     chan approvalDecision
-	question *questionDialog
+	noteOffset int
+	toolName   string
+	args       map[string]any
+	resp       chan approvalDecision
+	question   *questionDialog
 }
 
 // streamStartedMsg, streamDeltaMsg and streamDoneMsg drive the streaming
@@ -174,14 +168,15 @@ const (
 // Raw source is retained separately from the width-dependent block cache.
 // Both caches are bounded; the latest complete assistant text also serves copy.
 type transcriptSource struct {
-	system      string
-	user        string
-	items       []turnItem
-	name        string
-	err         error
-	interrupted bool
-	bytes       int
-	width       int
+	announcement bool
+	system       string
+	user         string
+	items        []turnItem
+	name         string
+	err          error
+	interrupted  bool
+	bytes        int
+	width        int
 }
 
 // chatDoneMsg carries the result of a non-streaming orch.Chat call.
@@ -504,6 +499,9 @@ func RunTUI(orch *orchestrator.Orchestrator, stream bool) error {
 	ta.Focus()
 
 	wd, _ := os.Getwd()
+	if info := orch.Workspace(); info != nil && info.Root != "" {
+		wd = info.Root
+	}
 
 	history, historyErr := newPersistentHistory()
 	if historyErr != nil {
@@ -545,7 +543,7 @@ func newComposer() textarea.Model {
 	ta := textarea.New()
 	ta.Placeholder = "Message chronos-code…"
 	styles := ta.Styles()
-	styles.Focused.Prompt = styleUserPrefix.Style
+	styles.Focused.Prompt = styleLogoAccent.Bold(true)
 	styles.Focused.Placeholder = styleDim.Style
 	styles.Focused.CursorLine = lipgloss.NewStyle()
 	ta.SetStyles(styles)
@@ -640,6 +638,10 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tea.PasteMsg:
+		if m.approval == nil && m.inspection != nil && m.inspection.finding {
+			m.inspection.addQuery(msg.Content)
+			return m, nil
+		}
 		if m.approval != nil && m.approval.question != nil {
 			m.approval.question.paste(msg.Content)
 			m.resizeViewport()
@@ -849,16 +851,24 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.finalizeTurn(msg.err)
 
 	case shellDoneMsg:
+		if m.turnCancel != nil {
+			m.turnCancel()
+		}
+		m.turnCtx, m.turnCancel = nil, nil
 		if msg.output != "" {
 			m.appendSystem(truncateShellOutput(msg.output))
 		}
-		if msg.err != nil {
+		if m.turnInterrupted {
+			m.appendSystem("command stopped")
+		} else if msg.err != nil {
 			m.appendError(msg.err)
 		}
 		if m.shellPending > 0 {
 			m.shellPending--
 		}
+		m.turnInterrupted = false
 		m.statusMsg = ""
+		m.resizeViewport()
 		m.refreshViewport()
 		return m, m.dispatchQueued()
 
@@ -948,7 +958,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, keys.Quit) {
-		if m.sending {
+		if m.workInProgress() {
 			m.interruptTurn()
 			return m, nil
 		}
@@ -971,6 +981,11 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.searching {
 		return m.handleSearchKey(msg)
 	}
+	if matchesShortcut(msg, keys.Find) {
+		m.openInspection("Find in transcript", ansi.Strip(m.viewport.GetContent()))
+		m.inspection.finding = true
+		return m, nil
+	}
 	if msg.Code == tea.KeyEsc {
 		if m.viewportFrozen {
 			m.followOutput = true
@@ -978,7 +993,7 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.refreshViewport()
 			return m, nil
 		}
-		if m.sending {
+		if m.workInProgress() {
 			m.interruptTurn()
 			return m, nil
 		}
@@ -1075,6 +1090,10 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.resizeViewport()
 		if immediateUICommand(line) {
 			return m.handleSubmit(line)
+		}
+		if m.shellPending > 0 {
+			m.queuedMessages = append(m.queuedMessages, line)
+			return m, nil
 		}
 		if m.sending {
 			return m.submitWhileBusy(line)
@@ -1211,7 +1230,7 @@ func (m *appModel) dispatchQueued() tea.Cmd {
 }
 
 func (m *appModel) interruptTurn() {
-	if !m.sending || m.turnCancel == nil {
+	if !m.workInProgress() || m.turnCancel == nil {
 		return
 	}
 	m.turnInterrupted = true
@@ -1229,7 +1248,7 @@ func (m *appModel) viewportHeight() int {
 	if operational := m.renderOperationalBar(); operational != "" {
 		operationalHeight = lipgloss.Height(operational)
 	}
-	height := m.height - headerHeight - bottomHeight - statusHeight - operationalHeight
+	height := m.height - workspaceHeight - bottomHeight - statusHeight - operationalHeight
 	if height < 0 {
 		return 0
 	}
@@ -1239,14 +1258,14 @@ func (m *appModel) viewportHeight() int {
 func (m *appModel) resizeViewport() {
 	if m.ready {
 		maxHeight := maxInputRows
-		if available := (m.height - headerHeight - statusHeight - inputBoxBorderWidth) / 3; available < maxHeight {
+		if available := (m.height - workspaceHeight - statusHeight - 2) / 3; available < maxHeight {
 			maxHeight = available
 		}
 		if maxHeight < minInputRows {
 			maxHeight = minInputRows
 		}
 		m.input.MaxHeight = maxHeight
-		width := m.width - inputBoxBorderWidth - inputBoxPaddingWidth
+		width := m.width - inputBoxPaddingWidth
 		if width < 1 {
 			width = 1
 		}
@@ -1278,7 +1297,7 @@ func (m *appModel) renderBottom() (string, bool) {
 	default:
 		input := m.renderComposer()
 		if completions := m.inputCompletions(); len(completions) > 0 {
-			return joinLayout(m.renderCommandCompletions(completions), input), false
+			return joinLayout(input, m.renderCommandCompletions(completions)), false
 		}
 		return input, false
 	}
@@ -1288,6 +1307,19 @@ func (m *appModel) handleApprovalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	a := m.approval
 	if a.question != nil {
 		return m.handleQuestionKey(msg)
+	}
+	if a.toolName == "memory_write" {
+		switch msg.String() {
+		case "up", "pgup":
+			a.noteOffset = max(0, a.noteOffset-m.approvalDetailBudget())
+		case "down", "pgdown":
+			a.noteOffset += m.approvalDetailBudget()
+		case "y", "n", "esc":
+			a.resp <- approvalDecision{allow: msg.String() == "y"}
+			m.approval = nil
+		}
+		m.resizeViewport()
+		return m, nil
 	}
 	if a.toolName == directoryAccessToolName {
 		switch msg.String() {
@@ -1910,7 +1942,7 @@ func (m *appModel) handleActivity(msg activityMsg) (tea.Model, tea.Cmd) {
 		activityKey = agentID + "/" + toolName
 	}
 	label := ""
-	if agentID != "" {
+	if agentID != "" && agentID != orchestrator.DefaultPrimaryAgentID {
 		label = "@" + agentID + " "
 	}
 	changed := true
@@ -1949,6 +1981,11 @@ func (m *appModel) handleActivity(msg activityMsg) (tea.Model, tea.Cmd) {
 		item.toolName, item.agentID, item.callID, item.inputBytes = toolName, agentID, callID, intValue(data["bytes"])
 	case chronosstream.EventToolCall:
 		m.workLabel = toolName
+		if args, ok := data["args"].(map[string]any); ok && (toolName == "shell" || toolName == "shell_auto") {
+			if description, _ := args["description"].(string); strings.TrimSpace(description) != "" {
+				m.workLabel = SummarizeArgs(chromeText(description))
+			}
+		}
 		line := RenderToolActivity(label, toolName, data["args"], false, data["error"])
 		provisionalKey := "stream/" + callID
 		if idx, ok := m.activityIndex[provisionalKey]; toolName == "spawn_subagent" && callID != "" && ok {
@@ -2291,18 +2328,15 @@ func (m *appModel) handleShellEscape(cmdStr string) (tea.Model, tea.Cmd) {
 	}
 	m.history.Add("!" + cmdStr)
 	m.appendSystem("$ " + cmdStr)
-	m.statusMsg = "running shell"
-	if !m.workInProgress() {
-		m.busyStarted = time.Now()
-	}
+	m.statusMsg = ""
+	m.turnInterrupted = false
+	m.busyStarted = time.Now()
 	m.shellPending++
+	m.turnCtx, m.turnCancel = context.WithCancel(m.ctx)
+	m.resizeViewport()
 	m.refreshViewport()
-	orch := m.orch
-	dir := m.workspaceRoot()
-	ctx := m.ctx
-	return m, func() tea.Msg {
-		return runShellEscape(ctx, orch, dir, cmdStr)
-	}
+	ctx, orch, dir := m.turnCtx, m.orch, m.workspaceRoot()
+	return m, tea.Batch(m.startSpinner(), func() tea.Msg { return runShellEscape(ctx, orch, dir, cmdStr) })
 }
 
 func runShellEscape(ctx context.Context, orch *orchestrator.Orchestrator, dir, cmdStr string) tea.Msg {
@@ -2317,6 +2351,7 @@ func runShellEscape(ctx context.Context, orch *orchestrator.Orchestrator, dir, c
 		"block_until_ms": float64(userShellBlock.Milliseconds()),
 	})
 	output, exitCode := shellToolOutput(result)
+	output = ansi.Strip(output)
 	if err == nil && exitCode != 0 {
 		err = fmt.Errorf("exit status %d", exitCode)
 	}
@@ -2498,7 +2533,8 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 			if ok {
 				name = a.Name
 			}
-			fmt.Fprintf(&b, "%s%s%s — %s\n", marker, id, role, name)
+			provider, modelID, _ := m.orch.AgentModelInfo(id)
+			fmt.Fprintf(&b, "%s%s%s — %s · %s/%s\n", marker, id, role, name, provider, modelID)
 		}
 		m.appendSystem(strings.TrimRight(b.String(), "\n"))
 	case "/agent":
@@ -2636,6 +2672,26 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 		}
 		m.appendSystem(sessionResumeHint(m.orch.CurrentSessionID()) + "\n/session list opens searchable sessions; /resume continues the latest.")
 	case "/memory":
+		if arg != "legacy" && m.orch.ManagedNotesEnabled() {
+			notes, err := m.orch.CurrentNotes(m.ctx)
+			if err != nil {
+				m.appendError(err)
+				break
+			}
+			var b strings.Builder
+			for _, n := range notes {
+				fmt.Fprintf(&b, "%s  ·  revision %d\n", strings.ToUpper(string(n.Scope)), n.Revision)
+				if n.Markdown == "" {
+					b.WriteString("No saved notes.")
+				} else {
+					b.WriteString(n.Markdown)
+				}
+				b.WriteString("\n\n")
+			}
+			b.WriteString("Ask the agent to remember, update or remove a note. /memory legacy lists older records.")
+			m.openInspection("Saved memory", b.String())
+			return m, nil
+		}
 		store := m.orch.MemoryStore()
 		if store == nil {
 			m.appendSystem("memory is disabled")
@@ -2935,8 +2991,9 @@ func (m *appModel) handleModelCommand(arg string) {
 	var provider, modelID string
 	switch len(parts) {
 	case 1:
+		activeProvider, _ := m.orch.ActiveModelInfo()
 		info, ok := modelinfo.LookupByModel(parts[0])
-		if ok {
+		if ok && activeProvider != "azure" {
 			provider, modelID = info.Provider, parts[0]
 		} else {
 			provider, _ = m.orch.ActiveModelInfo()
@@ -2957,7 +3014,13 @@ func (m *appModel) handleModelCommand(arg string) {
 		m.appendError(err)
 		return
 	}
+	m.refreshPrompt()
 	m.appendSystem(fmt.Sprintf("switched to %s / %s", provider, modelID))
+	if auth.CanonicalProvider(provider) == "azure" {
+		if err := m.orch.RememberAzureDeployment(modelID); err != nil {
+			m.appendError(fmt.Errorf("deployment switched for this session but could not be saved: %w", err))
+		}
+	}
 }
 
 func (m *appModel) handleThinkCommand(arg string) {
@@ -3387,9 +3450,9 @@ func (m *appModel) refreshPrompt() {
 	}
 	setComposerPrompt(&m.input, prompt)
 	if m.width > 0 {
-		m.input.SetWidth(m.width - inputBoxBorderWidth - inputBoxPaddingWidth)
+		m.input.SetWidth(max(1, m.width-inputBoxPaddingWidth))
 	}
-	hint := "Ask chronos-code, @attach a file, or type /"
+	hint := "Ask chronos-code to build or explain something…"
 	if !m.signedIn() {
 		hint = "Sign in with /login or ctrl+l"
 		if m.input.Width() < ansi.StringWidth(hint) {
@@ -3475,7 +3538,13 @@ func (m *appModel) appendSystem(s string) {
 }
 
 func (m *appModel) appendError(err error) {
-	m.appendBlock(wrapText(styleError.Render(classifyErrorMessage(err)), m.viewport.Width()))
+	message := classifyErrorMessage(err)
+	if m.orch != nil && classifyStatusMessage(err) == apierror.CategoryAuth.String() {
+		if p, id := m.orch.EffectiveModelInfo(); p != "" {
+			message = fmt.Sprintf("%s/%s: %s", p, id, message)
+		}
+	}
+	m.appendBlock(wrapText(styleError.Render(message), m.viewport.Width()))
 }
 
 // classifyErrorMessage returns a user-friendly error message. If the error is
@@ -3719,7 +3788,7 @@ func (m *appModel) renderTranscript() string {
 			body += "\n\n" + renderSteeringNote("you · waiting for the current step", boundedTextTail(text, maxItemRenderBytes, maxViewportLines), m.viewport.Width())
 		}
 	}
-	active := RenderTurnHeader("✦", m.displayAgentName(), styleAgentName, m.viewport.Width()) + "\n" + body
+	active := assistantHeader(m.displayAgentName(), m.viewport.Width()) + body
 	if finalized == "" {
 		return boundedTextTail(active, maxRenderBytes, maxViewportLines)
 	}
@@ -3735,7 +3804,13 @@ func (m *appModel) renderFinalizedTranscript() string {
 	for i := len(m.blocks) - 1; i >= 0 && remaining > 0 && lines < maxViewportLines; i-- {
 		block := m.blocks[i]
 		if i < len(m.blockSources) {
-			if source := m.blockSources[i]; source != nil && source.width != m.viewport.Width() {
+			// The session footer and /session expose the resume command; leave
+			// announcements out of the conversation once there is work to show.
+			source := m.blockSources[i]
+			if len(m.blocks) > 1 && source != nil && source.announcement {
+				continue
+			}
+			if source != nil && source.width != m.viewport.Width() {
 				if source.system != "" {
 					block = wrapText(styleDim.Render(source.system), m.viewport.Width())
 				} else if source.user != "" {
@@ -3822,9 +3897,8 @@ func (m *appModel) buildAssistantBlock(items []turnItem, interrupted bool, err e
 
 func (m *appModel) buildAssistantBlockNamed(items []turnItem, interrupted bool, err error, name string) string {
 	var b strings.Builder
-	b.WriteString(RenderTurnHeader("✦", name, styleAgentName, m.viewport.Width()))
+	b.WriteString(assistantHeader(name, m.viewport.Width()))
 	if err != nil {
-		b.WriteByte('\n')
 		if len(items) > 0 {
 			b.WriteString(m.renderItemList(items))
 			b.WriteString("\n\n")
@@ -3836,7 +3910,6 @@ func (m *appModel) buildAssistantBlockNamed(items []turnItem, interrupted bool, 
 		b.WriteString(wrapText(styleError.Render(message), m.viewport.Width()))
 		return b.String()
 	}
-	b.WriteString("\n")
 	if interrupted && !turnHasText(items) {
 		b.WriteString(styleDim.Render("interrupted"))
 		return b.String()
@@ -3976,23 +4049,18 @@ func (m *appModel) View() tea.View {
 	if body == "" {
 		body = m.transcriptView()
 	}
-	parts := []string{m.renderHeaderBar(), body, m.bottomView}
+	parts := []string{body}
+	if m.inspection != nil && m.approval == nil {
+		parts[0] = m.inspection.View()
+	}
 	if operational := m.renderOperationalBar(); operational != "" {
 		parts = append(parts, operational)
 	}
-	parts = append(parts, m.renderStatusBar())
-	view := tea.View{
-		Content:   joinLayout(parts...),
-		AltScreen: true,
+	if m.inspection == nil || m.approval != nil {
+		parts = append(parts, m.bottomView)
 	}
-	if m.inspection != nil && m.approval == nil {
-		parts = []string{m.renderHeaderBar(), m.inspection.View()}
-		if operational := m.renderOperationalBar(); operational != "" {
-			parts = append(parts, operational)
-		}
-		parts = append(parts, m.renderStatusBar())
-		view.Content = joinLayout(parts...)
-	}
+	parts = append(parts, m.renderHeaderBar(), m.renderStatusBar())
+	view := tea.View{Content: joinLayout(parts...), AltScreen: true}
 	if m.mouseCapture {
 		view.MouseMode = tea.MouseModeCellMotion
 	}
@@ -4007,8 +4075,10 @@ func (m *appModel) renderOperationalBar() string {
 	if snapshot.Execution.TaskID == "" && m.lastExecution.TaskID != "" {
 		snapshot.Execution = m.lastExecution
 	}
-	if snapshot.PermissionMode == "" && snapshot.VerificationMode == "" && !snapshot.PlanOnly && snapshot.Execution.TaskID == "" && len(snapshot.ActiveSpecialists) == 0 {
-		return styleDim.Render(ansi.Truncate(" /help shortcuts · /model choose model · /resume reopen session", m.width, "…"))
+	// Normal idle state needs no second status line. Keep non-default grants,
+	// active verification and unresolved work visible even between turns.
+	if !snapshot.PlanOnly && (snapshot.PermissionMode == "" || snapshot.PermissionMode == "prompt") && !snapshot.Execution.Running && !snapshot.Execution.Verification.Disagreement && len(snapshot.ActiveSpecialists) == 0 && len(snapshot.ChangedPaths) == 0 {
+		return ""
 	}
 	text := " permissions " + emptyLabel(snapshot.PermissionMode)
 	if snapshot.PlanOnly {
@@ -4102,41 +4172,6 @@ func operationalVerification(snapshot orchestrator.ExecutionSnapshot) string {
 	return "satisfied"
 }
 
-// Anchor the selected candidate even when earlier entries would fill the row.
-func (m *appModel) renderCommandCompletions(completions []string) string {
-	if len(completions) == 0 || m.width < 1 {
-		return ""
-	}
-	selected := max(0, min(m.completionIdx, len(completions)-1))
-	hint := " tab complete "
-	if m.width < 36 {
-		hint = " tab "
-	}
-	room := max(1, m.width-len(hint))
-	current := ansi.Truncate("› "+chromeText(completions[selected]), room, "…")
-	row := styleAgentName.Render(current)
-	room -= ansi.StringWidth(current)
-	for i := selected - 1; i >= 0; i-- {
-		text := chromeText(completions[i])
-		if n := ansi.StringWidth(text) + 2; n <= room {
-			row = styleDim.Render(text+"  ") + row
-			room -= n
-		} else {
-			break
-		}
-	}
-	for _, command := range completions[selected+1:] {
-		text := chromeText(command)
-		if n := ansi.StringWidth(text) + 2; n <= room {
-			row += styleDim.Render("  " + text)
-			room -= n
-		} else {
-			break
-		}
-	}
-	return ansi.Truncate(styleKeyHint.Render(hint)+row, m.width, "")
-}
-
 func (m *appModel) renderHeaderBar() string {
 	if m.width <= 0 {
 		return ""
@@ -4160,6 +4195,9 @@ func (m *appModel) displayAgentName() string {
 func (m *appModel) renderApprovalModal() string {
 	if m.approval.question != nil {
 		return m.renderQuestionModal()
+	}
+	if m.approval.toolName == "memory_write" {
+		return m.noteApproval()
 	}
 	if m.approval.toolName == orchestrator.ExitPlanModeToolName {
 		return m.renderPlanApprovalModal()
@@ -4191,7 +4229,7 @@ func (m *appModel) renderApprovalModal() string {
 	b.WriteString(styleError.Render("n") + styleDim.Render(" deny") + "  ")
 	b.WriteString(styleUserPrefix.Render("a") + styleDim.Render(" always tool") + "  ")
 	b.WriteString(styleUserPrefix.Render("A") + styleDim.Render(" all session"))
-	width := m.width - inputBoxBorderWidth
+	width := m.width
 	if width < 1 {
 		width = 1
 	}
@@ -4219,7 +4257,7 @@ func (m *appModel) renderDirectoryApprovalModal() string {
 	b.WriteString("\n")
 	b.WriteString(styleAgentName.Render("y") + styleDim.Render(" allow for session") + "  ")
 	b.WriteString(styleError.Render("n") + styleDim.Render(" deny"))
-	width := m.width - inputBoxBorderWidth
+	width := m.width
 	if width < 1 {
 		width = 1
 	}
@@ -4235,14 +4273,14 @@ func (m *appModel) renderPlanApprovalModal() string {
 	plan, _ := m.approval.args["plan"].(string)
 	if plan = strings.TrimSpace(plan); plan != "" {
 		plan = boundedTextTail(plan, inlinePlanPreviewBytes, inlinePlanPreviewLines)
-		b.WriteString(truncateApprovalDetails(RenderMarkdownLite(plan, m.width-inputBoxBorderWidth-inputBoxPaddingWidth), m.approvalDetailBudget()))
+		b.WriteString(truncateApprovalDetails(RenderMarkdownLite(plan, m.width-inputBoxPaddingWidth), m.approvalDetailBudget()))
 		b.WriteByte('\n')
 	}
 	b.WriteString("\n")
 	b.WriteString(styleAgentName.Render("y") + styleDim.Render(" approve & implement") + "  ")
 	b.WriteString(styleUserPrefix.Render("a") + styleDim.Render(" approve, auto-accept edits") + "  ")
 	b.WriteString(styleError.Render("n") + styleDim.Render(" keep planning"))
-	width := m.width - inputBoxBorderWidth
+	width := m.width
 	if width < 1 {
 		width = 1
 	}
@@ -4280,7 +4318,7 @@ func (m *appModel) renderSearchOverlay() string {
 	if len(m.searchResults) > 0 {
 		b.WriteString(m.searchResults[m.searchIdx])
 	}
-	width := m.width - inputBoxBorderWidth
+	width := m.width
 	if width < 1 {
 		width = 1
 	}

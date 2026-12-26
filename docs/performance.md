@@ -111,7 +111,8 @@ There are distinct critical paths:
    connections. Project-document rendering can call a summarizer when one is
    configured and the documents exceed its budget. The models.dev network
    refresh is already asynchronous.
-2. **Before the first main-agent request:** intent routing is local by default;
+2. **Before the first main-agent request:** the default agent-led workflow skips the
+   specialist classifier. With `router.agent_led: false`,
    `router.llm_fallback: true` enables a separate classifier call for unmatched
    messages using the model and token budget in `routing.yaml`; prompt preparation loads selected context;
    session restoration/compaction and preflight also cost time.

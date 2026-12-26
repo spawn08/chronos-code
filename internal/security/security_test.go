@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -217,6 +218,10 @@ shell:
 		t.Fatalf("LoadPolicy: %v", err)
 	}
 	checker := NewPermissionChecker(policy, "/workspace")
+	quotedArgument := Auto
+	if runtime.GOOS == "windows" {
+		quotedArgument = Confirm
+	}
 	cases := []struct {
 		command string
 		yolo    bool
@@ -238,7 +243,7 @@ shell:
 		{"python3 -c 'print(1)'", true, Confirm},
 		{"node --eval 'console.log(1)'", true, Confirm},
 		{"go test ./... > results.txt", true, Confirm},
-		{"go test './pkg;safe'", false, Auto},
+		{"go test './pkg;safe'", false, quotedArgument},
 		{"go test ./...; sudo rm -rf /", false, Deny},
 		{"go test $(sudo rm -rf /)", true, Deny},
 		{`go test "$(sudo rm -rf /)"`, true, Deny},

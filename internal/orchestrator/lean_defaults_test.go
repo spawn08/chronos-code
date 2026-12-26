@@ -2,10 +2,12 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos-code/internal/config"
 	"github.com/spawn08/chronos-code/internal/memory"
 	"github.com/spawn08/chronos-code/internal/verification"
@@ -29,8 +31,8 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer o.Close()
-	if o.runtimeMemory != nil || o.learningStore != nil {
-		t.Fatal("unexpected background persistence")
+	if !o.ManagedNotesEnabled() || cfg.Memory.AutoExtract || o.learningStore != nil {
+		t.Fatal("expected curated notes without background learning")
 	}
 	if _, err := o.MemoryStore().Add(memory.CategoryProject, "unrelated nebula note"); err != nil {
 		t.Fatal(err)
@@ -44,6 +46,12 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := provider.request(0)
+	system := strings.Join(systemContents(req), "\n")
+	for _, part := range []string{"<environment>", "cwd: " + contextPath(root), runtime.GOOS + "/" + runtime.GOARCH, "shell: " + hostshell.Name(), hostshell.Guidance(), "date: ", "git repository: ", "</environment>"} {
+		if strings.Count(system, part) != 1 {
+			t.Errorf("missing or repeated first-request context %q", part)
+		}
+	}
 	if strings.Contains(strings.Join(systemContents(req), "\n"), "nebula") {
 		t.Fatal("injected unrelated recent note")
 	}
@@ -86,6 +94,16 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 	o.SetSkipPermissions(true)
 	if got := project(); !slices.Equal(got, []string{"shell", "discover_tools", "call_tool"}) {
 		t.Fatalf("shell-first: %v", got)
+	}
+	projectedShell := provider.request(index).Tools[0].Function
+	if !strings.Contains(projectedShell.Description, hostshell.Guidance()) {
+		t.Fatalf("wrong unattended dialect: %s", projectedShell.Description)
+	}
+	params, _ := json.Marshal(projectedShell.Parameters)
+	for _, key := range []string{"working_dir", "description", "block_until_ms"} {
+		if !strings.Contains(string(params), key) {
+			t.Errorf("unattended shell lost %s", key)
+		}
 	}
 	if _, err := o.ActiveAgent().Tools.Execute(ctx, "discover_tools", map[string]any{"name": "file_read"}); err != nil {
 		t.Fatalf("hidden file tool unreachable: %v", err)

@@ -108,7 +108,7 @@ jobs:
           BINARY="chronos-code"
           if [ "${{ matrix.goos }}" = "windows" ]; then BINARY="${BINARY}.exe"; fi
           TAGS="$(make -s grammar-tags)"
-          go build -tags "${TAGS}" -ldflags "${LDFLAGS}" -trimpath -buildvcs=true -o "${BINARY}" ./cmd/chronos-code
+          go build -gcflags="${MODULE}/internal/cli=-l" -gcflags="${MODULE}/internal/eval=-l" -tags "${TAGS}" -ldflags "${LDFLAGS}" -trimpath -buildvcs=true -o "${BINARY}" ./cmd/chronos-code
       - name: Generate SPDX SBOM
         uses: anchore/sbom-action@v0.17.0
         with:

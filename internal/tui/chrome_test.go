@@ -81,7 +81,7 @@ func TestUserTurnReflowsAndWorkspaceKeepsProjectName(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	const prompt = "Show me where this package is used."
 	m.appendUserTurn(prompt)
-	if got := ansi.Strip(m.renderTranscript()); got != "❯ you  "+prompt {
+	if got := ansi.Strip(m.renderTranscript()); got != " ❯ "+prompt {
 		t.Fatalf("short turn not compact: %q", got)
 	}
 	for width := 20; width <= 100; width++ {
@@ -94,7 +94,7 @@ func TestUserTurnReflowsAndWorkspaceKeepsProjectName(t *testing.T) {
 			t.Fatalf("overflow at %d:\n%s", width, ansi.Strip(view))
 		}
 	}
-	if got := ansi.Strip(m.renderTranscript()); got != "❯ you  "+prompt || !strings.Contains(m.copyTranscriptText(), prompt) {
+	if got := ansi.Strip(m.renderTranscript()); got != " ❯ "+prompt || !strings.Contains(m.copyTranscriptText(), prompt) {
 		t.Fatalf("reflow lost original text: %q", got)
 	}
 }
@@ -112,7 +112,7 @@ func TestCompactActivityStackPreservesActionableCalls(t *testing.T) {
 		{kind: turnItemText, content: "answer"},
 	}
 	got := ansi.Strip(m.renderItemList(items))
-	want := "model\n  ▸ 5 tool calls · ctrl+o expand · /inspect · /diff\nedit · writing\nshell · failed\nwrite · not run\ngrep · done\n\nanswer"
+	want := "model\n  ▸ 5 tool calls · ctrl+o expand · /inspect\nedit · writing\nshell · failed\nwrite · not run\ngrep · done\n\nanswer"
 	if got != want {
 		t.Fatalf("unexpected activity stack:\n%s", got)
 	}

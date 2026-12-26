@@ -16,6 +16,8 @@ Run `chronos-code` in your project folder. **A turn** starts when you send a req
 | `/help` | Show commands and shortcuts. |
 | `!git status --short` | Run a workspace command yourself, subject to policy. |
 
+The transcript sits above the composer. Below your draft, check the Git branch, workspace, active model and context usage. Type `/` for commands with descriptions, or press `Ctrl+P` to search the command palette. `Ctrl+F` searches a snapshot of the visible transcript history without changing your draft. Press `Enter` for the next match, `↑` for the previous one and `Esc` to return to live output.
+
 ## Asking for work
 
 Give the agent an observed result, the result you want and a way to check it. If you aren't sure what's wrong yet, start with a question in [plan mode](#plan-mode).
@@ -124,6 +126,10 @@ Prefix a command with `!` to run it through the workspace shell tool without a m
 !git status --short
 ```
 
+On Windows, Chronos Code uses PowerShell 7 (`pwsh`) if installed, otherwise Windows PowerShell, then `cmd.exe`. You do **not** need Git Bash, WSL or `sh`. The composer shows the selected shell as you type `!`. Try `!Get-Location` in PowerShell or `!cd` in `cmd`. Unix hosts use `sh`, and Linux container sandboxes use `/bin/sh`.
+
+Each command starts fresh in the workspace. A `cd` or environment assignment won't persist to the next command. `Ctrl+C` stops a foreground command without leaving the terminal. Sending another prompt while the command runs queues it until the command finishes.
+
 ## Sessions
 
 A session holds a conversation. By default, starting the app opens a fresh one. To pick up a thread, use `/session list`, type to filter, press `Tab` to inspect details, then `Esc` to return and `Enter` to resume.
@@ -193,6 +199,7 @@ Use `/help` for the full list. These commands complement the [inspection](#seein
 | `Ctrl+J` | Insert a newline. `Shift+Enter` also works if your terminal distinguishes it from `Enter`. |
 | `Alt+Enter` | Insert a newline while idle; queue a follow-up while busy. |
 | `↑` / `↓` · `Tab` | Select and accept a completion. With single-line input and no suggestions, arrows recall history. |
+| `Ctrl+F` | Find text in the transcript. |
 | `Ctrl+R` · `Ctrl+V` | Search message history or paste from the clipboard. |
 | `Ctrl+P` | Search commands by name or description. Try **cache**. Press `Enter` to run or `Tab` to stage a command in an empty composer. |
 | `Esc` | Close a dialog, return to live output if scrolled back, or interrupt the running turn. Your draft stays in place. |

@@ -6,6 +6,9 @@ VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo "de
 COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 BUILD_DATE := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 
+# Keep rarely used CLI and evaluation dispatch compact. Leave the agent,
+# renderer, tools and libraries at the compiler's normal optimization level.
+CLI_FLAGS := -gcflags=$(MODULE)/internal/cli=-l -gcflags=$(MODULE)/internal/eval=-l
 LDFLAGS  := -s -w \
 	-X '$(MODULE)/internal/cli.Version=$(VERSION)' \
 	-X '$(MODULE)/internal/cli.Commit=$(COMMIT)' \
@@ -28,15 +31,15 @@ build: build-full
 
 build-full:
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=$(CGO_ENABLED) go build -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY) ./cmd/chronos-code
+	CGO_ENABLED=$(CGO_ENABLED) go build $(CLI_FLAGS) -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY) ./cmd/chronos-code
 
 build-core:
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 go build -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-core ./cmd/chronos-code
+	CGO_ENABLED=0 go build $(CLI_FLAGS) -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-core ./cmd/chronos-code
 
 build-release:
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags "$(GRAMMAR_TAGS)" -trimpath \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(CLI_FLAGS) -tags "$(GRAMMAR_TAGS)" -trimpath \
 		-ldflags="-s -w -X '$(MODULE)/internal/cli.Version=$(VERSION)' -X '$(MODULE)/internal/cli.Commit=$(COMMIT)' -X '$(MODULE)/internal/cli.BuildDate=$(BUILD_DATE)'" \
 		-o $(BIN_DIR)/$(BINARY) ./cmd/chronos-code
 

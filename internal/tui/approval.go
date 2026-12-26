@@ -2,6 +2,9 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"github.com/charmbracelet/x/ansi"
+	"strings"
 	"sync"
 
 	tea "charm.land/bubbletea/v2"
@@ -42,6 +45,9 @@ func newApprovalCache() *approvalCache {
 func approvalKey(sessionID, toolName string) string { return sessionID + "\x00" + toolName }
 
 func (c *approvalCache) allowed(sessionID, toolName string) bool {
+	if toolName == "memory_write" {
+		return false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sessions[sessionID] || c.tools[approvalKey(sessionID, toolName)]
@@ -164,3 +170,27 @@ func (b *approvalBridge) acquire(ctx context.Context) error {
 func (b *approvalBridge) release() { <-b.promptGate }
 
 type approvalClosedMsg struct{ resp chan approvalDecision }
+
+// Notes outlive the session. Never abbreviate the replacement to a digest
+// or inherit a general session grant for a durable change.
+func (m *appModel) noteApproval() string {
+	a := m.approval
+	scope, _ := a.args["scope"].(string)
+	text, _ := a.args["markdown"].(string)
+	action := "Replace"
+	if strings.TrimSpace(text) == "" {
+		action = "Clear"
+		text = "(empty note; earlier revisions retained)"
+	}
+	width := max(1, m.width-6)
+	heading := fmt.Sprintf("%s %s memory · revision %v", action, workspaceLabel(scope), a.args["revision"])
+	lines := strings.Split(ansi.Hardwrap(strings.ReplaceAll(ansi.Strip(text), "\t", "    "), width, true), "\n")
+	page := m.approvalDetailBudget()
+	a.noteOffset = min(a.noteOffset, (len(lines)-1)/page*page)
+	end := min(len(lines), a.noteOffset+page)
+	controls := "y save once  n deny"
+	if len(lines) > page {
+		controls += fmt.Sprintf("  ↑↓ %d–%d/%d", a.noteOffset+1, end, len(lines))
+	}
+	return styleApprovalModal.Width(max(1, m.width)).Render(styleHeader.Render(ansi.Truncate(heading, width, "…")) + "\n" + strings.Join(lines[a.noteOffset:end], "\n") + "\n" + styleDim.Render(ansi.Truncate(controls, width, "…")))
+}

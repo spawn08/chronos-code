@@ -364,3 +364,27 @@ func TestLoginAzureStoresSettingsWithKey(t *testing.T) {
 		t.Fatalf("key-only login kept settings %+v", got)
 	}
 }
+
+func TestRememberAzureDeploymentPreservesLogin(t *testing.T) {
+	store := newTestStore(t)
+	if err := RememberAzureDeployment(store, "only-env"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load("azure"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("unexpected persisted credential")
+	}
+	settings := AzureSettings{Endpoint: "https://instance.openai.azure.com", APIVersion: "preview"}
+	if err := LoginAzure(store, "test-key", settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"team-first", "team-second"} {
+		if err := RememberAzureDeployment(store, name); err != nil {
+			t.Fatal(err)
+		}
+		cred, err := store.Load("azure")
+		settings.Deployment = name
+		if err != nil || cred.AzureSettings != settings || cred.APIKey != "test-key" {
+			t.Fatal("updated deployment did not retain login settings")
+		}
+	}
+}

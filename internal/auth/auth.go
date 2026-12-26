@@ -1,6 +1,9 @@
 package auth
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // Method identifies how a provider's credential was obtained.
 type Method string
@@ -76,6 +79,23 @@ func StoredAzureSettings(store *Store) AzureSettings {
 		return AzureSettings{}
 	}
 	return cred.AzureSettings
+}
+
+// RememberAzureDeployment completes an existing Azure login after a user
+// picks a deployment with /model. Never persist environment credentials.
+func RememberAzureDeployment(store *Store, deployment string) error {
+	cred, err := store.Load("azure")
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cred.Method != MethodAPIKey || cred.Endpoint == "" || deployment == "" || deployment == cred.Deployment {
+		return nil
+	}
+	cred.Deployment = deployment
+	return store.Save("azure", *cred)
 }
 
 // Logout removes the stored credential for provider. It is idempotent:
