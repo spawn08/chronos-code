@@ -543,7 +543,7 @@ func newComposer() textarea.Model {
 	ta := textarea.New()
 	ta.Placeholder = "Message chronos-code…"
 	styles := ta.Styles()
-	styles.Focused.Prompt = styleLogoAccent.Style.Bold(true)
+	styles.Focused.Prompt = styleLogoAccent.Bold(true)
 	styles.Focused.Placeholder = styleDim.Style
 	styles.Focused.CursorLine = lipgloss.NewStyle()
 	ta.SetStyles(styles)

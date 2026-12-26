@@ -2695,10 +2695,6 @@ func assessRuntimeVerification(request ExecutionRequest, classification router.C
 	return verification.Assess(request.VerificationMode, true, obligations, events)
 }
 
-func insideGitWorktree(root string) bool {
-	return root == "" || gitRoot(root) != ""
-}
-
 func gitRoot(root string) string {
 	for dir := root; dir != ""; dir = filepath.Dir(dir) {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
