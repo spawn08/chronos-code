@@ -164,6 +164,9 @@ func TestInferScopes(t *testing.T) {
 		{"go nested", "nested module", "go test ./...", "go-test", "nested module", []execution.Scope{directory("nested module")}},
 		{"go env time", ".", "time -p env CI=1 go test ./pkg/...", "go-test", ".", []execution.Scope{directory("pkg")}},
 		{"go build", ".", "go build ./pkg/...", "go-build", ".", []execution.Scope{directory("pkg")}},
+		{"unittest default", "python", "python3 -m unittest -v", "python-test", "python", []execution.Scope{directory("python")}},
+		{"unittest discover", "python", "python -B -m unittest discover -s tests -v", "python-test", "python", []execution.Scope{directory("python/tests")}},
+		{"unittest cwd", "python/tests", "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest", "python-test", "python", []execution.Scope{directory("python/tests")}},
 		{"pytest full", "python", "python3 -m pytest -q", "python-test", "python", []execution.Scope{directory("python")}},
 		{"pytest subdir", "python/tests", "pytest .", "python-test", "python", []execution.Scope{directory("python/tests")}},
 		{"pytest nodes quoted", "python", `pytest 'tests/test one.py::TestA::test_a'`, "python-test", "python", []execution.Scope{exact("python/tests/test one.py")}},
@@ -203,6 +206,14 @@ func TestInferScopes(t *testing.T) {
 	}
 }
 
+func TestUnittestRejectsLocalRunner(t *testing.T) {
+	root := fixture(t, map[string]string{"unittest.py": ""})
+	got, err := Infer(context.Background(), root, ".", "python3 -m unittest")
+	if err != nil || got.Known {
+		t.Fatalf("local unittest module: %#v, %v", got, err)
+	}
+}
+
 func TestInferUnknownSelectorsNeverHaveCoverage(t *testing.T) {
 	root := fixture(t, map[string]string{
 		"go.mod": "module root\n", "a.go": "package root\n", "pyproject.toml": "", "tests/test_a.py": "",
@@ -212,6 +223,9 @@ func TestInferUnknownSelectorsNeverHaveCoverage(t *testing.T) {
 	commands := []string{
 		"go test -count=0 ./...", "go test -count -1 ./...", "go test -count=oops ./...", "go test all", "go test example.org/pkg", "go test ./missing/...", "go test ./... -run TestOne", "go test ./... -tags integration",
 		"go test ./... -args -test.run X", "go test ./... ./missing", "go test ./... -count", "GOFLAGS='-run TestOne' go test ./...",
+		"python -m unittest test_a", "python -m unittest -k one", "python -m unittest --help", "python -m unittest discover -p test_a.py",
+		"python -m unittest discover -s ..", "python -m unittest discover -s missing", "python -m unittest discover -s tests/test_a.py",
+		"PYTHONPATH=other python3 -m unittest", "python3 -m unittest || true", "python3 -m unittest 2>&1",
 		"pytest -k one", "pytest -m fast", "pytest --pyargs foo", "pytest tests/missing.py", "pytest tests/*.py", "pytest tests/test_a.py --collect-only",
 		"PYTEST_ADDOPTS='-k one' pytest", "python -c 'print(1)'", "cargo test --test integration", "cargo test --lib", "cargo test -p unknown",
 		"cargo test --package 'one*'", "cargo test --exclude one", "cargo test -- --exact test_a", "cargo test --manifest-path=src/lib.rs",

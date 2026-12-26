@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -157,6 +158,19 @@ func readFileState(root, path string) fileState {
 	return fileState{hash: hex.EncodeToString(sum[:]), size: int64(len(data)), exists: true}
 }
 
+// unittest writes the summary to stderr; background shells merge streams.
+// Require a final positive count and plain OK, not just a zero exit status.
+var unittestPassed = regexp.MustCompile(`(?m)^Ran [1-9][0-9]* tests? in [0-9]+(?:\.[0-9]+)?s\r?\n\r?\nOK\r?\n?\z`)
+
+func shellCheckOutput(result any) string {
+	values, _ := result.(map[string]any)
+	if stderr, ok := values["stderr"].(string); ok {
+		return stderr
+	}
+	output, _ := values["output"].(string)
+	return output
+}
+
 func recordShellEvidence(runtime *taskRuntime, ctx context.Context, args map[string]any, result any, callErr error, startedAt, completedAt time.Time, startRevision ...uint64) error {
 	command, _ := args["command"].(string)
 	terminal := execution.TerminalExited
@@ -185,7 +199,7 @@ func recordShellEvidence(runtime *taskRuntime, ctx context.Context, args map[str
 			mutated = true
 			continue
 		}
-		if _, err := runtime.recordCommandEvidenceAt(step.directory, step.command, step.scopeCommand, step.class, exitCode, terminal, nil, execution.ProvenanceRuntime, startedAt, completedAt, startRevision...); err != nil {
+		if _, err := runtime.recordCommandEvidenceAt(step.directory, step.command, step.scopeCommand, shellCheckOutput(result), step.class, exitCode, terminal, nil, execution.ProvenanceRuntime, startedAt, completedAt, startRevision...); err != nil {
 			return err
 		}
 	}
@@ -232,7 +246,7 @@ func recordBackgroundChecks(runtime *taskRuntime, args map[string]any, result an
 		if step.mutation {
 			continue
 		}
-		if _, err := runtime.recordCommandEvidenceAt(step.directory, step.command, step.scopeCommand, step.class, exitCode, terminal, nil, execution.ProvenanceRuntime, startedAt, completedAt, revision); err != nil {
+		if _, err := runtime.recordCommandEvidenceAt(step.directory, step.command, step.scopeCommand, shellCheckOutput(result), step.class, exitCode, terminal, nil, execution.ProvenanceRuntime, startedAt, completedAt, revision); err != nil {
 			return err
 		}
 	}
@@ -270,6 +284,10 @@ func planShellEvidence(command string) []shellStep {
 }
 
 func planShellEvidenceAt(command, directory string) []shellStep {
+	// A combined transcript cannot attribute a unittest summary to one step.
+	if checks.IsUnittest(command) {
+		return []shellStep{{command: command, scopeCommand: command, class: execution.CommandTest, directory: directory}}
+	}
 	segments, ok := splitShell(command)
 	if !ok || len(segments) == 0 {
 		return []shellStep{{mutation: true, command: command}}
@@ -345,6 +363,9 @@ func readOnlyFilter(class execution.CommandClass) bool {
 // classifyShellCommand summarizes a whole command: the class of a simple
 // command, or mutation when any part of a compound command may mutate.
 func classifyShellCommand(command string) execution.CommandClass {
+	if checks.IsUnittest(command) {
+		return execution.CommandTest
+	}
 	segments, ok := splitShell(command)
 	if !ok {
 		return execution.CommandMutation

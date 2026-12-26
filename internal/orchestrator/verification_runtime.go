@@ -208,10 +208,10 @@ func (r *taskRuntime) recordCommand(command string, class execution.CommandClass
 }
 
 func (r *taskRuntime) recordCommandAt(directory, command string, class execution.CommandClass, exitCode *int, terminal execution.TerminalState, scopes []execution.Scope, provenance execution.EvidenceProvenance, startedAt, completedAt time.Time, revision ...uint64) (execution.Event, error) {
-	return r.recordCommandEvidenceAt(directory, command, command, class, exitCode, terminal, scopes, provenance, startedAt, completedAt, revision...)
+	return r.recordCommandEvidenceAt(directory, command, command, "", class, exitCode, terminal, scopes, provenance, startedAt, completedAt, revision...)
 }
 
-func (r *taskRuntime) recordCommandEvidenceAt(directory, command, scopeCommand string, class execution.CommandClass, exitCode *int, terminal execution.TerminalState, scopes []execution.Scope, provenance execution.EvidenceProvenance, startedAt, completedAt time.Time, revision ...uint64) (execution.Event, error) {
+func (r *taskRuntime) recordCommandEvidenceAt(directory, command, scopeCommand, output string, class execution.CommandClass, exitCode *int, terminal execution.TerminalState, scopes []execution.Scope, provenance execution.EvidenceProvenance, startedAt, completedAt time.Time, revision ...uint64) (execution.Event, error) {
 	ctx := r.observationCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -219,6 +219,12 @@ func (r *taskRuntime) recordCommandEvidenceAt(directory, command, scopeCommand s
 	inferred, err := checks.Infer(ctx, r.workspaceRoot, directory, scopeCommand)
 	if err != nil {
 		return execution.Event{}, fmt.Errorf("infer verification coverage: %w", err)
+	}
+	if checks.IsUnittest(scopeCommand) {
+		scopes = nil // Only the actual discovery directory can be certified.
+		if exitCode != nil && *exitCode == 0 && !unittestPassed.MatchString(output) {
+			inferred.Known = false
+		}
 	}
 	if len(scopes) == 0 {
 		if !inferred.Known || len(inferred.Scopes) == 0 {

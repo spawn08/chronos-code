@@ -6,11 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spawn08/chronos/engine/tool"
 	"github.com/spawn08/chronos/sdk/agent"
 
 	"github.com/spawn08/chronos-code/internal/execution"
+	"github.com/spawn08/chronos-code/internal/router"
+	"github.com/spawn08/chronos-code/internal/verification"
 )
 
 func TestVerificationObserverRecordsActualFileWrite(t *testing.T) {
@@ -65,6 +68,7 @@ func TestVerificationObserverClassifiesShellResults(t *testing.T) {
 
 func TestClassifyShellCommandIsConservative(t *testing.T) {
 	for command, want := range map[string]execution.CommandClass{
+		"python3 -m unittest -v":    execution.CommandTest,
 		"go test ./...":             execution.CommandTest,
 		"go build ./...":            execution.CommandBuild,
 		"go vet ./...":              execution.CommandDiagnostics,
@@ -193,5 +197,47 @@ func TestVerificationObserverKilledBackgroundKeepsChecks(t *testing.T) {
 	last := state.Events[len(state.Events)-1]
 	if last.Type != execution.EventVerification || last.Command != "npm test" || !last.Passed {
 		t.Fatalf("last ledger event = %#v; the kill must not append a mutation or failed check after the passing test", last)
+	}
+}
+
+func TestUnittestRequiresDirectNonemptyRun(t *testing.T) {
+	const command = "python3 -m unittest -v"
+	const passed = "test_add (test_calc.Tests) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nOK\n"
+	for _, tc := range []struct {
+		name, cmd, cwd, stream, output string
+		code                           int
+		want                           bool
+	}{
+		{"direct", command, "", "output", passed, 0, true},
+		{"stderr", "python -B -m unittest discover -v", ".", "stderr", "Ran 4 tests in 0.000s\n\nOK\n", 0, true},
+		{"failed", command, "", "output", passed, 1, false},
+		{"no summary", command, "", "output", "", 0, false},
+		{"empty", command, "", "output", "Ran 0 tests in 0.000s\n\nOK\n", 0, false},
+		{"skipped", command, "", "output", "Ran 1 test in 0.000s\n\nOK (skipped=1)\n", 0, false},
+		{"later failure", command, "", "output", passed + "FAILED\n", 0, false},
+		{"wrong cwd", command, "tests", "output", passed, 0, false},
+		{"narrow discovery", "python3 -m unittest discover -s tests", "", "output", passed, 0, false},
+		{"compound", "true; " + command, "", "output", passed, 0, false},
+		{"redirect", command + " 2>&1", "", "output", passed, 0, false},
+		{"pipeline", command + " | cat", "", "output", passed, 0, false},
+		{"masked", command + " || true", "", "output", passed, 0, false},
+		{"inline", "python3 -c 'assert True'", "", "output", passed, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scopedRuntime(t, map[string]string{"calc.py": "", "tests/test_calc.py": ""})
+			now := time.Now()
+			if _, err := r.recordWrite("calc.py", "hash", 1, execution.ProvenanceRuntime, now); err != nil {
+				t.Fatal(err)
+			}
+			args := map[string]any{"command": tc.cmd, "working_dir": tc.cwd}
+			result := map[string]any{"exit_code": tc.code, tc.stream: tc.output}
+			if err := recordShellEvidence(r, context.Background(), args, result, nil, now, now, r.ledger.Revision()); err != nil {
+				t.Fatal(err)
+			}
+			decision := assessRuntimeVerification(ExecutionRequest{VerificationMode: verification.ModeEnforce}, router.Classification{}, r)
+			if decision.Allowed != tc.want {
+				t.Fatalf("verification = %#v, want allowed=%v", decision, tc.want)
+			}
+		})
 	}
 }
