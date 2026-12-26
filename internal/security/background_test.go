@@ -117,7 +117,8 @@ func TestConcurrentAwaitsReturnOutputOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := out.(map[string]any)["shell_id"].(string)
+	initial := out.(map[string]any)
+	id := initial["shell_id"].(string)
 	results := make(chan string, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
@@ -129,7 +130,8 @@ func TestConcurrentAwaitsReturnOutputOnce(t *testing.T) {
 			results <- r.(map[string]any)["output"].(string)
 		}()
 	}
-	combined := <-results + <-results
+	// Even a zero-duration yield can report output written before the timer fires.
+	combined := initial["output"].(string) + <-results + <-results
 	rest, _ := await.Handler(ctx, map[string]any{"shell_id": id, "timeout_ms": 3000.0})
 	if rest != nil {
 		combined += rest.(map[string]any)["output"].(string)
