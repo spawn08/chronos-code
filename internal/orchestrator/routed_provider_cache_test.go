@@ -96,3 +96,24 @@ func TestResolveModelConfigUsesStoredAzureSettings(t *testing.T) {
 		t.Fatalf("stored settings overrode environment: %+v", mc)
 	}
 }
+
+func TestRoutedProviderInheritsCachePolicyOnlyForSameProvider(t *testing.T) {
+	cfg := &config.Config{FileConfig: agent.FileConfig{
+		Defaults: &agent.AgentConfig{Model: agent.ModelConfig{Provider: "anthropic", PromptCacheTTL: "1h", PromptCacheTailTTL: "1h"}},
+		Agents:   []agent.AgentConfig{{ID: "coder", Model: agent.ModelConfig{Provider: "anthropic", APIKey: "test"}}},
+	}}
+	resolve := func() agent.ModelConfig {
+		return resolveModelConfig(t.Context(), cfg, nil, "coder", "anthropic", "routed")
+	}
+	if mc := resolve(); mc.PromptCacheTTL != "1h" || mc.PromptCacheTailTTL != "1h" {
+		t.Fatal("lost configured cache lifetime")
+	}
+	cfg.Defaults.Model.Provider = "other"
+	if mc := resolve(); mc.PromptCacheTTL != "" || mc.PromptCacheTailTTL != "" {
+		t.Fatal("inherited another provider's policy")
+	}
+	cfg.Agents[0].Model.PromptCacheTTL = "1h"
+	if mc := resolve(); mc.PromptCacheTTL != "1h" {
+		t.Fatal("lost agent override")
+	}
+}

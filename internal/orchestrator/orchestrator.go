@@ -677,7 +677,16 @@ func resolveModelConfig(ctx context.Context, cfg *config.Config, store *auth.Sto
 		}
 		for _, configured := range cfg.Agents {
 			if configured.ID == agentID && auth.CanonicalProvider(configured.Model.Provider) == provider {
-				mc = configured.Model
+				// Routed providers bypass the SDK's agent-default merge. Keep
+				// the same cache policy without copying credentials across models.
+				selected := configured.Model
+				if selected.PromptCacheTTL == "" {
+					selected.PromptCacheTTL = mc.PromptCacheTTL
+				}
+				if selected.PromptCacheTailTTL == "" {
+					selected.PromptCacheTailTTL = mc.PromptCacheTailTTL
+				}
+				mc = selected
 				break
 			}
 		}
@@ -1740,7 +1749,7 @@ func skillCapabilityManifest(a *agent.Agent) skills.CapabilityManifest {
 // routing is disabled or the config failed to load/parse; callers must
 // treat that as "route everything to whatever agent is already active."
 //
-// It also attaches a T1 fallback classifier (PRD P2-006 gap / G-012): when
+// With router.llm_fallback enabled, attach a T1 fallback classifier: when
 // the router's model is configured in routing.yaml, messages that match no
 // T0 pattern are classified by that cheap model instead of always defaulting
 // to the "code" intent. Failure to build the T1 provider (e.g. missing API
@@ -1767,7 +1776,7 @@ func setupRouter(ctx context.Context, cfg *config.Config, projectDir string, def
 		fmt.Fprintf(os.Stderr, "warning: build router: %v\n", err)
 		return nil, nil
 	}
-	if rcfg.Router.Model.Provider != "" && rcfg.Router.Model.Model != "" {
+	if cfg.Router.LLMFallback && rcfg.Router.Model.Provider != "" && rcfg.Router.Model.Model != "" {
 		modelConfig := resolveModelConfig(ctx, cfg, auth.NewStore(), defaultAgent, rcfg.Router.Model.Provider, rcfg.Router.Model.Model)
 		if modelConfig.APIKey != "" {
 			provider, err := agent.BuildProvider(modelConfig)

@@ -61,8 +61,9 @@ There are distinct critical paths:
    connections. Project-document rendering can call a summarizer when one is
    configured and the documents exceed its budget. The models.dev network
    refresh is already asynchronous.
-2. **Before the first main-agent request:** deterministic routing can fall back
-   to a separate T1 model classifier; prompt preparation loads selected context;
+2. **Before the first main-agent request:** intent routing is local by default;
+   `router.llm_fallback: true` enables a separate classifier call for unmatched
+   messages using the model and token budget in `routing.yaml`; prompt preparation loads selected context;
    session restoration/compaction and preflight also cost time.
 3. **At the provider:** queueing, network time, processing the prompt, and
    generation/reasoning precede useful output. The bundled `strategy: cot`
@@ -120,6 +121,15 @@ Startup can separately become progressive: render the interface first, load
 an existing graph snapshot, and refresh in the background. Graph tools must
 still await verified freshness or explicitly fall back to source. This needs
 lifecycle/readiness handling; merely putting startup in a goroutine is unsafe.
+
+## Cache policy
+
+Interactive runs use the provider's normal short prompt cache by default.
+For Anthropic, a five-minute cache write costs 1.25× base input rather than
+2× for an hour. A longer lifetime can still save money across idle gaps:
+set `defaults.model.prompt_cache_ttl: "1h"` for the static prefix. The
+conversation tail has a separate `prompt_cache_tail_ttl` setting. Compare
+cache creation **and** reads on representative sessions before changing these.
 
 ## Is the TUI cost cache-aware?
 

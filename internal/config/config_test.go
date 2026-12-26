@@ -334,6 +334,7 @@ func TestMergeConfigOverlaysTypedFieldsIncludingFalseAndZero(t *testing.T) {
 	base := mustConfig(t, `
 router:
   enabled: true
+  llm_fallback: true
   budget_tokens: 100
   model:
     provider: anthropic
@@ -363,6 +364,7 @@ server:
 	overlay := mustConfig(t, `
 router:
   enabled: false
+  llm_fallback: false
   budget_tokens: 0
   model:
     model: haiku
@@ -390,7 +392,7 @@ server:
 
 	mergeConfig(base, overlay, "project")
 
-	if base.Router.Enabled || base.Router.BudgetTokens != 0 || base.Router.Model.Provider != "anthropic" || base.Router.Model.Model != "haiku" {
+	if base.Router.Enabled || base.Router.LLMFallback || base.Router.BudgetTokens != 0 || base.Router.Model.Provider != "anthropic" || base.Router.Model.Model != "haiku" {
 		t.Errorf("Router = %+v, want false/zero overlay with inherited provider", base.Router)
 	}
 	if len(base.Security.DeniedPaths) != 0 || base.Memory.Enabled || base.Memory.AutoExtract || base.Session.AutoResume || base.Session.MaxHistoryTurns != 0 || *base.Workspace.IndexOnStart || base.Tools.CompressionThresholdTokens != 0 || base.Learning.Enabled || base.Learning.MinSessionsBeforeDistill != 0 || base.Server.Enabled || base.Server.MaxConcurrent != 0 {

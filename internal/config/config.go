@@ -633,6 +633,7 @@ func (c *VerificationConfig) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type RouterConfig struct {
+	LLMFallback  bool              `yaml:"llm_fallback,omitempty"`
 	Enabled      bool              `yaml:"enabled,omitempty"`
 	Model        agent.ModelConfig `yaml:"model,omitempty"`
 	BudgetTokens int               `yaml:"budget_tokens,omitempty"`

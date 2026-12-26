@@ -30,6 +30,8 @@ memory:
 
 router:
   enabled: true
+  # Optional extra model call for messages without a local intent match.
+  llm_fallback: false
 
 learning:
   enabled: true
@@ -135,11 +137,9 @@ defaults:
   model:
     provider: "anthropic"
     model: "claude-sonnet-5-5"
-    # Anthropic only: keep tools and the base system prompt cached across idle
-    # gaps and long tool runs (one-hour writes cost 2x input vs 1.25x, paid
-    # only on that static prefix). Pinned context and the conversation keep
-    # the 5-minute default. Other providers ignore it.
-    prompt_cache_ttl: "1h"
+    # Use the provider's short cache lifetime for interactive work. For
+    # frequent idle gaps over five minutes, opt into longer static-prefix
+    # writes with prompt_cache_ttl: "1h" (higher write price).
   storage:
     backend: "sqlite"
     dsn: ".chronos-code/sessions.db"
