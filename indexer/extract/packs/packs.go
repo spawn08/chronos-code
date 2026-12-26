@@ -301,13 +301,3 @@ func (r *Registry) ForPath(p string) *Pack {
 	}
 	return r.byExt[strings.ToLower(ext)]
 }
-
-// Extensions returns every handled extension, sorted.
-func (r *Registry) Extensions() []string {
-	out := make([]string, 0, len(r.byExt))
-	for ext := range r.byExt {
-		out = append(out, ext)
-	}
-	slices.Sort(out)
-	return out
-}

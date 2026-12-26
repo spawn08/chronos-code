@@ -108,19 +108,6 @@ func AdjustThreshold(base int, weight float64) int {
 	return adjusted
 }
 
-// contextKey is the context key for the current tool name, set by the Hook
-// before tool execution so downstream compression can look it up.
-type contextKey struct{}
-
-// ToolNameFromContext returns the tool name stored by the Budgeter hook, or
-// "" if none is set.
-func ToolNameFromContext(ctx context.Context) string {
-	if v, ok := ctx.Value(contextKey{}).(string); ok {
-		return v
-	}
-	return ""
-}
-
 // Budgeter tracks tool calls per session and classifies them by attention
 // category. It implements hooks.Hook to observe tool calls and inject the
 // current tool name into the context for downstream compression.

@@ -600,10 +600,6 @@ func RenderSubagentActivity(parent string, args any, done bool, eventErr any) st
 		styleAgentName.Render("@"+name), styleDim.Render("· "+state), styleDim.Render(task))
 }
 
-func RenderModelActivity(agent, modelName string) string {
-	return RenderModelActivityCount(agent, modelName, 1)
-}
-
 func RenderModelActivityCount(agent, modelName string, calls int) string {
 	label := "1 call"
 	if calls != 1 {

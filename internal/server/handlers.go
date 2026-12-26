@@ -15,7 +15,6 @@ import (
 	"github.com/spawn08/chronos-code/internal/orchestrator"
 	"github.com/spawn08/chronos-code/internal/session"
 	"github.com/spawn08/chronos/engine/model"
-	"github.com/spawn08/chronos/storage"
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -595,12 +594,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-// resolveCtx is an unexported helper for tests / internal use.
-func resolveCtx(ctx context.Context, sessionID string) context.Context {
-	if sessionID != "" {
-		return storage.WithSession(ctx, sessionID)
-	}
-	return ctx
 }
