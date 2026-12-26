@@ -131,3 +131,20 @@ access. The CSV is a measurement ledger, not a replay of model completions.
   `slim` and `lean` context experiments. `comparison/final` is the earlier
   frozen prompt (`38aea56`), **not** the shipped `direct` revision. `holdout`
   records the independent snapshots. Follow-ups are labeled `recheck`.
+
+
+## Azure routing and reasoning follow-up
+
+[Eight additional live runs](azure.csv) used the same warehouse and ten-message
+session workloads, the new framework cache routing (`fa4d3ac`), and a stable
+opaque key on every call in each session. All eight passed. Both groups used
+the Azure Responses API. The medium group ran first. The auto group also had
+the shorter delivery guidance, so this does **not** isolate reasoning as the
+only change. No provider-side cache status was inferred from local hashes.
+
+On the two ten-message tasks combined, fixed medium reused 1,022,405 out of
+1,133,741 input tokens (90.2%). Auto reused 1,030,922 out of 1,234,072 (83.5%)
+and generated 13,271 vs 15,717 output tokens. Auto took longer on both single
+warehouse builds. Use fixed medium for repeatability; auto is opt-in. Neither
+setting guarantees a cache hit or improved latency. No raw keys were recorded
+in this table.

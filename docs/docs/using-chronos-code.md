@@ -96,7 +96,7 @@ A **Question** dialog asks for information, not permission. Move with `↑` / `�
 | Correct the current approach | Type a plain message such as `Use the existing fixture instead` and press `Enter`. The agent picks it up after a tool round. Check the status line: if the turn can't take input, the message queues instead. |
 | Give it another task afterward | Type the follow-up and press `Alt+Enter`. |
 | Check progress without interrupting | Open `/inspect`, `/inspect operational` or `/diff`. These work mid-turn. |
-| Stop the current agent turn | Press `Ctrl+C`. **Queued messages still run** and existing edits remain. When idle, `Ctrl+C` exits. |
+| Stop the current agent turn | Press `Ctrl+C` or `Esc` while following live output. **Queued messages still run** and existing edits remain. When idle, `Ctrl+C` exits. |
 
 Most other commands, `!` commands and agent switches queue while busy. Wait until the turn finishes to use `/clear`, `/resume` or `/compact`.
 
@@ -154,9 +154,9 @@ By default, Chronos Code saves explicit notes as YAML in `.chronos-code/memory/`
 | Command | What to look for |
 |---|---|
 | `/model` | Active provider and model, plus available choices. Use `/model <provider> <model>` to switch. |
-| `/think` | Current thinking level. Where supported, set `off`, `low`, `medium`, `high`, `xhigh` or `max`. |
+| `/think` | Current thinking level. Where supported, set `auto`, `off`, `low`, `medium`, `high`, `xhigh` or `max`. |
 | `/context` | Model window, latest usage, context sources and discovered project instructions. This is a report, not the raw prompt. |
-| `/usage` | Last-turn and session tokens, cache use, cost and any unpriced calls. |
+| `/usage` | Last-turn and session input, cached and uncached tokens, reuse, output, cost and calls. The prefix counters show local changes, not confirmed cache evictions. |
 | `/budget` | Session token budget status. For a USD cap, launch with `chronos-code --budget 5`. |
 
 ## Copying
@@ -194,6 +194,8 @@ Use `/help` for the full list. These commands complement the [inspection](#seein
 | `Alt+Enter` | Insert a newline while idle; queue a follow-up while busy. |
 | `↑` / `↓` · `Tab` | Select and accept a completion. With single-line input and no suggestions, arrows recall history. |
 | `Ctrl+R` · `Ctrl+V` | Search message history or paste from the clipboard. |
+| `Ctrl+P` | Search commands by name or description. Try **cache**. Press `Enter` to run or `Tab` to stage a command in an empty composer. |
+| `Esc` | Close a dialog, return to live output if scrolled back, or interrupt the running turn. Your draft stays in place. |
 | `Ctrl+/` · `Ctrl+A` · `Ctrl+M` · `Ctrl+L` | Open the command palette, agent picker, model picker or login wizard. |
 | `Ctrl+O` | Toggle tool details. |
 | `Page Up` / `Page Down` · `Ctrl+↑` / `Ctrl+↓` | Scroll a page or half a page. |

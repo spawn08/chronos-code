@@ -1,0 +1,9 @@
+setting,model,task,passed,turns,seconds,calls,input,cached,uncached,output,reuse_percent,low,medium,high
+auto,gpt-6.1-terra,l1-warehouse,1,1,50.03,14,95245,81030,14215,4635,85.1,0,0,14
+auto,gpt-6.1-terra,l2-conversation,1,10,87.69,30,738838,613101,125737,7371,83.0,15,12,3
+auto,gpt-6.2-sol,l1-warehouse,1,1,35.87,11,59758,49303,10455,3753,82.5,0,0,11
+auto,gpt-6.2-sol,l2-conversation,1,10,93.82,34,495234,417821,77413,5900,84.4,15,16,3
+medium,gpt-6.1-terra,l1-warehouse,1,1,38.61,14,209442,187436,22006,3405,89.5,0,14,0
+medium,gpt-6.1-terra,l2-conversation,1,10,93.02,30,492742,429167,63575,8571,87.1,0,30,0
+medium,gpt-6.2-sol,l1-warehouse,1,1,24.0,7,26825,19158,7667,2694,71.4,0,7,0
+medium,gpt-6.2-sol,l2-conversation,1,10,99.02,36,640999,593238,47761,7146,92.5,0,36,0

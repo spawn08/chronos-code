@@ -128,6 +128,26 @@ defaults:
 
 You can also change it any time with `/think low|medium|high|off`.
 
+### Automatic reasoning effort
+
+Use `/think auto` in the terminal or `chronos-code run --thinking auto "Explain this package"` to choose effort once per request. Short questions normally get low effort. Larger changes and design tasks can use more. This is a local estimate, not a separate model call. The mapping is configurable:
+
+```yaml
+router:
+  adaptive_effort:
+    low: low
+    medium: medium
+    high: high
+```
+
+The setting is optional. For predictable behavior use `/think medium` or another supported fixed level. A fixed setting takes precedence. Automatic selection does not guarantee shorter responses or lower cost.
+
+## Prompt caching
+
+Azure v1 requests carry a stable opaque conversation key when prompt caching is enabled. A provider can still miss the cache. If it explicitly rejects the key, the adapter retries without the hint and remembers that response for that API surface. The legacy deployment API is unchanged.
+
+Keep related work in one session and check `/usage`. Compare **uncached input and output for a completed task**, not just the cache-hit percentage. Changing standing instructions, tools or model can change the reusable prefix. Compaction trades a model call and a new prefix for less history to process on future turns. It keeps complete exchanges together and retains the user request with them when the preservation budget permits.
+
 ## Long conversations
 
 Chronos Code summarizes older parts of a conversation automatically when it gets close to the model's limit:
