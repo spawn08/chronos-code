@@ -73,12 +73,16 @@ func (s shell) command(script string) *Cmd {
 	attr := &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE | windows.CREATE_SUSPENDED, HideWindow: true}
 	var cmd *exec.Cmd
 	if s.name == "cmd" {
-		// cmd /s strips just the outer quotes. Go's default argv escaping
-		// targets CommandLineToArgvW, not cmd's raw command-line grammar.
+		// cmd caches the code page for redirected built-ins like echo. Start
+		// the script interpreter only after chcp sets UTF-8 on its console.
+		// Delayed expansion inserts the script after the outer cmd has parsed
+		// metacharacters, so only the inner cmd interprets the script.
 		cmd = exec.Command(s.path)
+		cmd.Env = append(cmd.Environ(), "CHRONOS_CMD_SCRIPT="+script)
 		chcp := filepath.Join(filepath.Dir(s.path), "chcp.com")
-		attr.CmdLine = `cmd.exe /d /v:off /s /c ""` + chcp + `" 65001 >nul && ` + script + `"`
-		if len(utf16.Encode([]rune(attr.CmdLine))) > 8191 {
+		prefix := `"` + s.path + `" /d /v:off /s /c "set "CHRONOS_CMD_SCRIPT=" & `
+		attr.CmdLine = `cmd.exe /d /v:on /s /c ""` + chcp + `" 65001 >nul && ` + prefix + `!CHRONOS_CMD_SCRIPT!""`
+		if len(utf16.Encode([]rune(prefix+script+`"`))) > 8191 {
 			cmd.Err = fmt.Errorf("cmd command exceeds 8191 characters")
 		}
 	} else {

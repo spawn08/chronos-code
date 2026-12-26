@@ -32,6 +32,8 @@ func TestWindowsShells(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if name == "cmd" {
 				checkResult(t, s, `echo "héllo & 世界" & echo denied >&2 & exit /b 17`, `"héllo & 世界"`, "denied", 17)
+				t.Setenv("CHRONOS_TEST_TEXT", "héllo")
+				checkResult(t, s, `echo %CHRONOS_TEST_TEXT% ^& !CHRONOS_TEST_TEXT! & echo 世界 >&2`, `héllo & !CHRONOS_TEST_TEXT!`, "世界", 0)
 			} else {
 				checkResult(t, s, `[Console]::WriteLine('héllo & "世界" $HOME'); [Console]::Error.WriteLine('denied'); exit 17`, `héllo & "世界" $HOME`, "denied", 17)
 				checkResult(t, s, `cmd.exe /d /c exit 23`, "", "", 23)
