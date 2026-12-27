@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,65 +16,107 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/spawn08/chronos-code/internal/browser"
 )
 
 const maxDocumentBytes = 128 << 10
 
 var (
 	documentMarkdownLink = regexp.MustCompile(`\[([^\]\n]+)\]\((<[^>\n]+>|[^()\t\n ]+)\)`)
-	documentDisplayLink  = regexp.MustCompile(`‹([^‹›\n]+)›`)
+	documentDisplayLink  = regexp.MustCompile("‹([^‹›\\n]+)›|[^\\s`‹›<>\"']+")
+	documentLine         = regexp.MustCompile(`(?::([1-9][0-9]*)(?::[0-9]+)?|#L([1-9][0-9]*)(?:-L?[0-9]+)?)$`)
+	bareWebLink          = regexp.MustCompile("https?://[^\\s`‹›<>\"'\\x00]+")
 	documentLinkStyle    = lipgloss.NewStyle().Underline(true)
 )
 
-func documentExtension(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".md", ".markdown", ".txt", ".rst", ".adoc":
-		return true
+func splitLocation(target string) (string, int) {
+	if !strings.ContainsAny(target, ":#") {
+		return target, 0
 	}
-	return false
+	match := documentLine.FindStringSubmatch(target)
+	if match == nil {
+		return target, 0
+	}
+	n, err := strconv.Atoi(match[1] + match[2])
+	if err != nil {
+		return target, 0
+	}
+	return strings.TrimSuffix(target, match[0]), n
 }
 
-func documentTarget(path string) bool {
-	return path != "" && !strings.Contains(path, "://") && !strings.ContainsAny(path, "‹›?#") && workspaceLabel(path) == path && documentExtension(path)
+func documentTarget(target string) bool {
+	path, _ := splitLocation(target)
+	if path == "" || len(target) > 4096 || strings.ContainsAny(path, "‹›?#") || strings.Contains(path, "://") || workspaceLabel(path) != path {
+		return false
+	}
+	if strings.Contains(strings.TrimPrefix(path, filepath.VolumeName(path)), ":") {
+		return false
+	}
+	return strings.ContainsAny(path, `/\`) || len(filepath.Ext(path)) > 1 || path == "Makefile" || path == "Dockerfile" || path == "README"
+}
+
+func trimAddress(token string) string {
+	token = strings.TrimRight(token, ".,;:!?*")
+	for _, pair := range []string{"()", "[]", "{}"} {
+		if strings.HasSuffix(token, pair[1:]) && strings.Count(token, pair[1:]) > strings.Count(token, pair[:1]) {
+			token = token[:len(token)-1]
+		}
+	}
+	return token
 }
 
 // Display the destination so terminal mouse hit testing doesn't depend on OSC
 // hyperlink support, terminal-specific modifiers, or hidden control sequences.
 func renderDocumentLinks(s string, protect func(string) string) string {
-	if !strings.Contains(s, "](") {
+	if strings.Contains(s, "](") {
+		s = documentMarkdownLink.ReplaceAllStringFunc(s, func(link string) string {
+			match := documentMarkdownLink.FindStringSubmatch(link)
+			target := strings.TrimSuffix(strings.TrimPrefix(match[2], "<"), ">")
+			if !documentTarget(target) && !browser.WebURL(target) {
+				return link
+			}
+			label := strings.Trim(match[1], "`")
+			if label == target {
+				label = ""
+			} else {
+				label += " "
+			}
+			return protect(label + documentLinkStyle.Render("‹"+target+"›"))
+		})
+	}
+	return s
+}
+
+func renderWebLinks(s string, protect func(string) string) string {
+	if !strings.Contains(s, "://") {
 		return s
 	}
-	return documentMarkdownLink.ReplaceAllStringFunc(s, func(link string) string {
-		match := documentMarkdownLink.FindStringSubmatch(link)
-		target := strings.TrimSuffix(strings.TrimPrefix(match[2], "<"), ">")
-		if !documentTarget(target) {
-			return link
+	return bareWebLink.ReplaceAllStringFunc(s, func(token string) string {
+		target := trimAddress(token)
+		if len(target) > 4096 || !browser.WebURL(target) {
+			return token
 		}
-		label := strings.Trim(match[1], "`")
-		if label == target {
-			label = ""
-		} else {
-			label += " "
-		}
-		return protect(label + documentLinkStyle.Render("‹"+target+"›"))
+		return protect(documentLinkStyle.Render(target)) + token[len(target):]
 	})
 }
 
 type documentPane struct {
-	path, text string
-	viewport   viewport.Model
-	width      int
+	path, text  string
+	viewport    viewport.Model
+	width, line int
 }
 
 type documentLoadedMsg struct {
 	id         uint64
+	line       int
 	path, text string
 	err        error
 }
 
 func readWorkspaceDocument(workspace, target string) (string, string, error) {
 	if !documentTarget(target) || workspace == "" {
-		return "", "", fmt.Errorf("expected a workspace document (.md, .markdown, .txt, .rst or .adoc)")
+		return "", "", fmt.Errorf("expected a workspace text file")
 	}
 	if filepath.IsAbs(target) {
 		var err error
@@ -124,8 +167,12 @@ func (m *appModel) requestDocument(target string) tea.Cmd {
 	m.documentRequest++
 	id, workspace := m.documentRequest, m.workspaceRoot()
 	return func() tea.Msg {
-		path, text, err := readWorkspaceDocument(workspace, target)
-		return documentLoadedMsg{id, path, text, err}
+		if browser.WebURL(target) {
+			return documentLoadedMsg{id: id, err: browser.Open(target)}
+		}
+		file, line := splitLocation(target)
+		path, text, err := readWorkspaceDocument(workspace, file)
+		return documentLoadedMsg{id: id, path: path, text: text, line: line, err: err}
 	}
 }
 
@@ -166,10 +213,26 @@ func (m *appModel) resizeDocument() {
 		p.viewport.SetWidth(width)
 		offset := p.viewport.YOffset()
 		ext := strings.ToLower(filepath.Ext(p.path))
-		if ext == ".md" || ext == ".markdown" {
+		if p.line > 0 {
+			// Line anchors refer to source lines, not rendered Markdown. Keep the
+			// original line visible even if previous rows wrap at this pane width.
+			lines := strings.Split(strings.ReplaceAll(p.text, "\t", "    "), "\n")
+			p.line = min(len(lines), p.line)
+			offset = 0
+			for i, line := range lines {
+				lines[i] = wrapText(line, width)
+				if i < p.line-1 {
+					offset += 1 + strings.Count(lines[i], "\n")
+				}
+				if i == p.line-1 {
+					lines[i] = styleHeader.Render(lines[i])
+				}
+			}
+			p.viewport.SetContent(strings.Join(lines, "\n"))
+		} else if ext == ".md" || ext == ".markdown" {
 			p.viewport.SetContent(RenderMarkdownLite(p.text, width))
 		} else {
-			p.viewport.SetContent(wrapText(p.text, width))
+			p.viewport.SetContent(wrapText(strings.ReplaceAll(p.text, "\t", "    "), width))
 		}
 		p.viewport.SetYOffset(offset)
 	}
@@ -183,7 +246,11 @@ func (m *appModel) closeDocument() {
 
 func (m *appModel) documentView(body string) string {
 	p := m.document
-	header := styleHeader.Render(ansi.Truncate(p.path, p.width, "…"))
+	title := p.path
+	if p.line > 0 {
+		title += fmt.Sprintf(":%d", p.line)
+	}
+	header := styleHeader.Render(ansi.Truncate(title, p.width, "…"))
 	footer := styleDim.Render(ansi.Truncate("scroll here · alt+↑/↓ · esc close", p.width, "…"))
 	panel := joinLayout(header, p.viewport.View(), footer)
 	if m.width < 90 {
@@ -251,13 +318,41 @@ func (m *appModel) clickedDocument(row, col int) string {
 	if clicked < 0 {
 		return ""
 	}
-	plain := logical.String()
+	return linkAtCell(logical.String(), clicked)
+}
+
+// Only the visible destination is clickable: a Markdown label cannot disguise
+// another host. Use terminal cells rather than bytes for wide characters.
+func linkAtCell(plain string, clicked int) string {
+	pos, cell := 0, 0
 	for _, span := range documentDisplayLink.FindAllStringSubmatchIndex(plain, -1) {
-		if clicked >= ansi.StringWidth(plain[:span[0]]) && clicked < ansi.StringWidth(plain[:span[1]]) {
-			if target := plain[span[2]:span[3]]; documentTarget(target) {
-				return target
+		start, end := span[0], span[1]
+		cell += ansi.StringWidth(plain[pos:start])
+		pos = start
+		if clicked < cell {
+			break
+		}
+		token := plain[start:end]
+		next := cell + ansi.StringWidth(token)
+		if clicked >= next {
+			pos, cell = end, next
+			continue
+		}
+		target := token
+		if span[2] >= 0 {
+			target = plain[span[2]:span[3]]
+		} else {
+			left := strings.TrimLeft(token, "([{*")
+			cell += len(token) - len(left)
+			target = trimAddress(left)
+			if clicked < cell || clicked >= cell+ansi.StringWidth(target) {
+				return ""
 			}
 		}
+		if len(target) <= 4096 && (browser.WebURL(target) || documentTarget(target)) {
+			return target
+		}
+		break
 	}
 	return ""
 }

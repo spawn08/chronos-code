@@ -667,7 +667,10 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = msg.err.Error()
 			return m, nil
 		}
-		m.document = &documentPane{path: msg.path, text: msg.text, viewport: viewport.New()}
+		if msg.path == "" {
+			return m, nil
+		} // browser launch
+		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line, viewport: viewport.New()}
 		m.selection = transcriptSelection{}
 		m.reflowDocumentLayout()
 		return m, nil
@@ -691,7 +694,8 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseReleaseMsg:
 		mouse := msg.Mouse()
-		if target := m.clickedDocument(mouse.Y, mouse.X); target != "" {
+		if target := m.clickedDocument(mouse.Y, mouse.X); mouse.Button == tea.MouseLeft && target != "" {
+			m.releaseTranscript()
 			m.selection = transcriptSelection{}
 			return m, m.requestDocument(target)
 		}

@@ -507,14 +507,16 @@ func extractFencedBlocks(s string) []string {
 //   - `text`   → match[1 : len-1]
 func inlineStyle(s string) string {
 	var code []string
-	s = renderDocumentLinks(s, func(link string) string {
+	protect := func(link string) string {
 		code = append(code, link)
 		return fmt.Sprintf("\x00C%d\x00", len(code)-1)
-	})
+	}
+	s = renderDocumentLinks(s, protect)
 	s = reInlineCode.ReplaceAllStringFunc(s, func(match string) string {
 		code = append(code, styleInlineCode.Render(match[1:len(match)-1]))
 		return fmt.Sprintf("\x00C%d\x00", len(code)-1)
 	})
+	s = renderWebLinks(s, protect)
 	s = replaceMath(s, func(tex string) string {
 		code = append(code, latexToText(tex))
 		return fmt.Sprintf("\x00C%d\x00", len(code)-1)
