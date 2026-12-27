@@ -1,3 +1,5 @@
+//go:build !core
+
 package cli
 
 import (
@@ -128,3 +130,8 @@ func validatePPDReportFlags(args []string) error {
 	}
 	return nil
 }
+
+const evalHelp = `  chronos-code eval run [--update-baseline] [--md <path>]  Run the token-efficiency eval suite
+  chronos-code eval ppd --validate-only                    Validate the PPD benchmark registration
+  chronos-code eval ppd --report [--baseline <path>]       Report and gate completed PPD evidence
+`

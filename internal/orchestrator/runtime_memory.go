@@ -58,7 +58,11 @@ func snapshotLegacyDatabase(ctx context.Context, source, destination string) err
 	if err := temp.Close(); err != nil {
 		return fmt.Errorf("close migration temporary file: %w", err)
 	}
-	sourceURL := &url.URL{Scheme: "file", Path: source, RawQuery: "mode=ro"}
+	uriPath := filepath.ToSlash(source)
+	if filepath.VolumeName(source) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	sourceURL := &url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", sourceURL.String())
 	if err != nil {
 		return fmt.Errorf("open legacy snapshot source: %w", err)
@@ -97,7 +101,7 @@ func snapshotLegacyDatabase(ctx context.Context, source, destination string) err
 
 func migrateDefaultDatabase(ctx context.Context, paths config.ProjectPaths, destination, legacyName, configuredPath string) error {
 	// Explicit paths are opened in place, never imported over or redirected.
-	if configuredPath != "" && configuredPath != filepath.Join(config.ConfigDirName, legacyName) {
+	if configuredPath != "" && filepath.Clean(configuredPath) != filepath.Join(config.ConfigDirName, legacyName) {
 		return nil
 	}
 	if destination != filepath.Join(paths.Dir, legacyName) {

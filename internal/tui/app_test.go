@@ -36,14 +36,14 @@ func (s *approvalInstallerStub) SetApprovalHandler(handler tool.ApprovalFunc) {
 	s.calls++
 }
 
-func newTestAppModel(t *testing.T) *appModel {
+func newTestAppModel(t testing.TB) *appModel {
 	t.Helper()
 	return newTestAppModelWith(t, nil)
 }
 
 // newTestAppModelWith lets a test adjust the config before the orchestrator
 // is built.
-func newTestAppModelWith(t *testing.T, configure func(*config.Config)) *appModel {
+func newTestAppModelWith(t testing.TB, configure func(*config.Config)) *appModel {
 	t.Helper()
 	root := t.TempDir()
 	// auth.NewStore() and the provider-env precedence chain (see
@@ -484,11 +484,15 @@ func TestHandleThinkCommand(t *testing.T) {
 
 func TestContextUsageSegmentUsesFinalModelCall(t *testing.T) {
 	m := newTestAppModel(t)
-	m.lastKnownUsage = model.Usage{
-		PromptTokens:     315_000,
-		CompletionTokens: 5_000,
-		ContextTokens:    42_000,
+	m.orch.ActiveAgent().Model = &attachmentProvider{
+		requests: make(chan *model.ChatRequest, 1),
+		usage: model.Usage{PromptTokens: 42_000, CacheReadTokens: 35_000, CacheCreationTokens: 500,
+			CacheReadInPrompt: true, CompletionTokens: 5_000, ContextTokens: 47_000},
 	}
+	if _, err := m.orch.Chat(t.Context(), "test the request context"); err != nil {
+		t.Fatal(err)
+	}
+	m.lastKnownUsage = model.Usage{PromptTokens: 315_000, ContextTokens: 47_000}
 
 	got := m.contextUsageSegment()
 	if got != "ctx 42.0k/128.0k (32%)" {
@@ -975,14 +979,11 @@ func TestToolCallsCollapseUntilExpanded(t *testing.T) {
 	m.appendTurnText("answer")
 
 	got := m.renderTranscript()
-	if !strings.Contains(got, "2 tool calls") || !strings.Contains(got, "ctrl+o expand") {
+	if !strings.Contains(got, "2 tool calls") {
 		t.Fatalf("collapsed tools missing summary: %q", got)
 	}
-	if strings.Contains(got, "first.go") {
-		t.Fatalf("collapsed tools still showed the hidden call: %q", got)
-	}
-	if !strings.Contains(got, "second.go") {
-		t.Fatalf("collapsed tools hid the latest call: %q", got)
+	if strings.Contains(got, "first.go") || strings.Contains(got, "second.go") {
+		t.Fatalf("collapsed batch showed individual completed reads: %q", got)
 	}
 
 	_, _ = m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
@@ -990,8 +991,8 @@ func TestToolCallsCollapseUntilExpanded(t *testing.T) {
 	if !strings.Contains(got, "first.go") || !strings.Contains(got, "second.go") {
 		t.Fatalf("expanded tools missing details: %q", got)
 	}
-	if strings.Contains(got, "ctrl+o expand") {
-		t.Fatalf("expanded tools kept collapse chrome: %q", got)
+	if strings.Contains(got, "2 tool calls") {
+		t.Fatalf("expanded tools kept the collapsed summary: %q", got)
 	}
 
 	m.finalizeTurn(nil)
@@ -1149,7 +1150,7 @@ func TestContextCommandFitsTerminalAndShowsEverySource(t *testing.T) {
 			m.refreshViewport()
 
 			output := strings.Join(m.blocks, "\n")
-			facts := strings.Join(strings.Fields(output), " ")
+			facts := strings.Join(strings.Fields(ansi.Strip(output)), " ")
 			for _, want := range []string{
 				"[session_summaries]", "[memory]", "[learned_pattern]", "[project_docs]",
 				"[skills]", "[diagnostics]", "[graph_prediction]", "[user_hook]",
@@ -1257,7 +1258,7 @@ func TestApprovalModalFitsSmallTerminalAndShowsAllChoices(t *testing.T) {
 	if !decision.allow || !decision.all {
 		t.Errorf("uppercase A decision = %+v, want allow all session", decision)
 	}
-	if got, want := m.viewport.Height(), 7; got != want {
+	if got, want := m.viewport.Height(), 8; got != want {
 		t.Errorf("viewport height after approval = %d, want %d", got, want)
 	}
 }
@@ -1421,7 +1422,7 @@ func TestTurnTimelinePreservesNarrationAndToolOrder(t *testing.T) {
 		lines[i] = strings.TrimRight(lines[i], " ")
 	}
 	compact := strings.Join(lines, "\n")
-	if !strings.Contains(compact, "renderer.\n\n") || !strings.Contains(compact, "app.go\n\nThe render") {
+	if !strings.Contains(compact, "renderer.\n │\n ├") || !strings.Contains(compact, "app.go\n │\n ├  The render") {
 		t.Fatalf("turn phases are not visually separated: %q", got)
 	}
 }
@@ -1440,6 +1441,11 @@ func TestActivityCorrelatesParallelToolsOutOfOrder(t *testing.T) {
 	}
 
 	got := m.renderTranscript()
+	if !strings.Contains(got, "2 tool calls") || !strings.Contains(got, "read · running") || strings.Contains(got, "search · running") {
+		t.Fatalf("collapsed parallel activity state = %q", got)
+	}
+	m.toolsExpanded = true
+	got = m.renderTranscript()
 	if strings.Count(got, "read") != 1 || strings.Count(got, "search") != 1 || !strings.Contains(got, "read · running") || !strings.Contains(got, "search · done") {
 		t.Fatalf("parallel activity state = %q", got)
 	}
@@ -2180,7 +2186,7 @@ func TestUsageSummaryShowsCacheHits(t *testing.T) {
 
 	summary := m.usageSummary()
 	for _, want := range []string{
-		"Last turn: total input 12480", "uncached 480 (incl. 80 cache-write tokens)", "cached 12000", "output 20", "context 12500", "reuse 96%",
+		"Last turn: total input 12480", "uncached 480 (incl. 80 cache-write tokens)", "cached 12000", "output 20", "reuse 96%",
 		"3 model calls │ 5 tool calls", "Session: total input 0", "cached 0 │ reuse n/a", "0 model calls │ 0 tool calls",
 		"locally observed changes, not provider evictions", "tool schemas 0", "system prompt 0", "project instructions 0", "other 0", "compactions 0",
 	} {
@@ -2188,8 +2194,8 @@ func TestUsageSummaryShowsCacheHits(t *testing.T) {
 			t.Errorf("usageSummary() = %q, want substring %q", summary, want)
 		}
 	}
-	if strings.Contains(summary, "cache n/a") {
-		t.Errorf("usageSummary() still reports cache as n/a: %q", summary)
+	if strings.Contains(summary, "context 12500") || strings.Contains(summary, "cache n/a") {
+		t.Errorf("usageSummary() mislabels aggregate context or cache: %q", summary)
 	}
 	status := m.usageStatus()
 	if !strings.Contains(status, "cache") {

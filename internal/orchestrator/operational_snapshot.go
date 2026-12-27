@@ -111,7 +111,7 @@ func (o *Orchestrator) finishOperationalExecution(result ExecutionResult, err er
 					seq = event.SeqNum + 1
 				}
 			}
-			_ = o.store.AppendEvent(ctx, &storage.Event{ID: "terminal-" + session.NewSessionID(), SessionID: result.SessionID, SeqNum: seq, Type: "harness_execution_finished", Payload: map[string]any{"task_id": result.TaskID, "status": status, "stop_reason": snapshot.StopReason, "cost_microdollars": result.CostMicrodollars}, CreatedAt: time.Now().UTC()})
+			_ = o.store.AppendEvent(ctx, &storage.Event{ID: "terminal-" + session.NewSessionID(), SessionID: result.SessionID, SeqNum: seq, Type: "harness_execution_finished", Payload: map[string]any{"task_id": result.TaskID, "status": status, "stop_reason": snapshot.StopReason, "cost_microdollars": result.CostMicrodollars, "per_call_usage": true}, CreatedAt: time.Now().UTC()})
 		}
 	}
 }

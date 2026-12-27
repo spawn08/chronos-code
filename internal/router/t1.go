@@ -64,6 +64,12 @@ func (c *T1Classifier) Classify(ctx context.Context, message string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("router: t1 classify: %w", err)
 	}
+	if resp == nil {
+		return "", fmt.Errorf("router: t1 classify returned no response")
+	}
+	if resp.StopReason == model.StopReasonMaxTokens || resp.StopReason == model.StopReasonFilter || resp.StopReason == model.StopReasonToolCall || len(resp.ToolCalls) != 0 {
+		return "", fmt.Errorf("router: t1 classify returned an incomplete response (stop reason %q)", resp.StopReason)
+	}
 	return strings.ToLower(strings.TrimSpace(resp.Content)), nil
 }
 

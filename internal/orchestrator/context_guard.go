@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -181,16 +182,32 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 		schemaTokens += counter.CountString(string(data))
 	}
 
+	total := counter.CountTokens(req.Messages)
+	scale := h.tokenScale(modelID)
+	margin := contextLimit - int(float64(contextLimit)*(1-contextGuardMargin))
+	isSummary := summaryRequest(req)
+	if isSummary {
+		// The SDK's summary allowance can be spent entirely on hidden
+		// reasoning. Use spare room without squeezing out the source prompt.
+		cap := min(16384, contextLimit/2)
+		if limit := model.KnownOutputLimit(modelID); limit > 0 {
+			cap = min(cap, limit)
+		}
+		headroom := contextLimit - margin - int(math.Ceil(float64(total+schemaTokens)*scale))
+		if headroom < 256 || cap < 256 {
+			return fmt.Errorf("compaction has insufficient context space for a summary; original history was kept")
+		}
+		req.MaxTokens = min(cap, headroom)
+	}
 	outputTokens := req.MaxTokens
 	if outputTokens <= 0 {
 		outputTokens = h.options.MaxOutputTokens
 	}
 	// Keep at least the existing safety margin for provider framing/tokenizer
 	// differences, but never under-reserve an explicit output allowance.
-	outputTokens = max(outputTokens, contextLimit-int(float64(contextLimit)*(1-contextGuardMargin)))
+	outputTokens = max(outputTokens, margin)
 	// The ceiling is in provider tokens; convert it to local counter units.
-	effectiveLimit := int(float64(contextLimit-outputTokens)/h.tokenScale(modelID)) - schemaTokens
-	total := counter.CountTokens(req.Messages)
+	effectiveLimit := int(float64(contextLimit-outputTokens)/scale) - schemaTokens
 	pinnedTokens := 0
 	for _, msg := range req.Messages {
 		if msg.Role == model.RoleSystem && !msg.Uncached {
@@ -198,8 +215,13 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 		}
 	}
 	evt.Metadata[guardBudgetMetadataKey] = map[string]any{"context_limit": contextLimit, "schema_tokens": schemaTokens, "output_reserve_tokens": outputTokens, "token_scale": h.tokenScale(modelID), "message_budget_tokens": effectiveLimit, "pinned_tokens": pinnedTokens, "original_message_tokens": total}
-	if effectiveLimit <= 0 {
+	if effectiveLimit <= 0 || (isSummary && total > effectiveLimit) {
 		return &ContextBudgetOverflowError{ModelID: modelID, MessageTokens: total, BudgetTokens: effectiveLimit, ContextLimit: contextLimit, SchemaTokens: schemaTokens, OutputTokens: outputTokens}
+	}
+	if isSummary {
+		evt.Metadata[guardEstimateMetadataKey] = guardEstimate{modelID: modelID, tokens: total + schemaTokens}
+		evt.Metadata["chronos_code.context_guard_trim"] = "none"
+		return nil
 	}
 	trimKey := contextTrimKey(ctx)
 	if trimmed, dropped, ok := h.reuseTrim(trimKey, modelID, effectiveLimit, counter, req.Messages); ok {

@@ -60,7 +60,7 @@ func immediateUICommand(line string) bool {
 		return false
 	}
 	switch strings.ToLower(fields[0]) {
-	case "/copy", "/mouse", "/perf", "/help", "/h", "/quit", "/exit", "/q", "/inspect", "/diff":
+	case "/copy", "/preview", "/mouse", "/perf", "/help", "/h", "/quit", "/exit", "/q", "/inspect", "/diff":
 		return true
 	case "/session":
 		return len(fields) == 2 && strings.EqualFold(fields[1], "list")
@@ -116,6 +116,8 @@ Commands:
   /copy visible      Copy the currently visible transcript
   /copy all          Copy the full conversation transcript
   /copy code [n]     Copy the last (or nth) fenced code block
+  /preview <path>    Render a workspace document; click a document link to open it
+  /preview           Close the document preview
   /mouse             Opt out of wheel scrolling so unshifted drag-select works
   /clear             Start a new session and clear the screen
   /perf              Show frame timing stats (p50/p95/p99)
@@ -145,8 +147,10 @@ Keys:
   pgup / pgdown      Scroll conversation history
   ctrl+up / ctrl+down Scroll half a page
   ctrl+home / ctrl+end Jump to top / resume live output
-  shift+drag         Select output, then copy with the terminal (cmd+c)
-  /mouse             Disable wheel capture for unshifted drag-select
+  drag               Select transcript text; release to copy
+  double-click       Copy the word or path under the pointer
+  shift+drag         Use terminal-native selection where supported
+  /mouse             Toggle capture for terminal-native selection
   cmd+c               Copy selected text with the terminal
   cmd+v, ctrl+v      Native clipboard paste; multiline stays in the composer
   permission: y       Allow this call once

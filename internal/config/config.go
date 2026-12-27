@@ -485,9 +485,11 @@ func (c IndexerConfig) PrefetchTokensOrDefault() int {
 	return max(0, *c.PrefetchTokens)
 }
 
-// WebSearchConfig selects a fixed provider. Credentials are environment-only.
+// WebSearchConfig selects a fixed, opt-in provider and optional search model.
+// It does not accept credentials or endpoints.
 type WebSearchConfig struct {
 	Provider string `yaml:"provider,omitempty"`
+	Model    string `yaml:"model,omitempty"`
 }
 
 func (c *WebSearchConfig) UnmarshalYAML(node *yaml.Node) error {
@@ -496,14 +498,19 @@ func (c *WebSearchConfig) UnmarshalYAML(node *yaml.Node) error {
 		return fmt.Errorf("web_search: expected a provider mapping")
 	}
 	for key := range options {
-		if key != "provider" {
-			return fmt.Errorf("web_search: only provider is supported")
+		if key != "provider" && key != "model" {
+			return fmt.Errorf("web_search: only provider and model are supported")
 		}
 	}
-	if provider := options["provider"]; provider != "" && provider != "brave" {
-		return fmt.Errorf("web_search.provider must be brave or empty")
+	switch options["provider"] {
+	case "", "brave", "openai", "azure", "azure-openai", "anthropic":
+	case "gemini":
+		return fmt.Errorf("web_search: Gemini requires Google Search suggestion display, which is not supported")
+	default:
+		return fmt.Errorf("web_search.provider must be brave, openai, azure, anthropic, or empty")
 	}
 	c.Provider = options["provider"]
+	c.Model = options["model"]
 	return nil
 }
 
@@ -699,6 +706,7 @@ func (c MemoryConfig) SemanticMemoryEnabled() bool {
 }
 
 type SessionConfig struct {
+	UsageBackend         string `yaml:"usage_backend,omitempty"` // auto (default), database, or files
 	AutoResume           bool  `yaml:"auto_resume,omitempty"`
 	MaxHistoryTurns      int   `yaml:"max_history_turns,omitempty"`
 	MaxModelCallsPerTurn int   `yaml:"max_model_calls_per_turn,omitempty"`

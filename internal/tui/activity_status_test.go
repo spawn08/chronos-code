@@ -14,7 +14,7 @@ import (
 	"github.com/spawn08/chronos-code/internal/orchestrator"
 )
 
-func TestBusyFooterPersistsAfterTranscriptItemsAndWhileScrolled(t *testing.T) {
+func TestBusyActivityPersistsAfterTranscriptItemsAndWhileScrolled(t *testing.T) {
 	m := newTestAppModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.sending = true
@@ -26,14 +26,15 @@ func TestBusyFooterPersistsAfterTranscriptItemsAndWhileScrolled(t *testing.T) {
 	m.viewportFrozen = true
 	m.viewport.GotoTop()
 	m.viewportViewValid = false
+	m.resizeViewport()
 	before := m.transcriptView()
 	tick := m.startSpinner()
 	if tick == nil {
 		t.Fatal("spinner did not start")
 	}
-	beforeStatus := ansi.Strip(m.renderStatusBar())
+	beforeStatus := ansi.Strip(m.renderActivityRow())
 	_, next := m.Update(tick())
-	afterStatus := ansi.Strip(m.renderStatusBar())
+	afterStatus := ansi.Strip(m.renderActivityRow())
 	if next == nil || beforeStatus == afterStatus {
 		t.Fatal("spinner stopped after transcript content or scrolling")
 	}
@@ -61,12 +62,13 @@ func TestBusyFooterSurvivesLongStatusAtSmallWidths(t *testing.T) {
 	m.statusMsg = strings.Repeat("long provider status\n", 30)
 	for _, width := range []int{24, 40, 80, 160} {
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		action := ansi.Strip(m.renderActivityRow())
 		bar := ansi.Strip(m.renderStatusBar())
-		if !strings.Contains(bar, "file_read") || !strings.Contains(bar, "4s") {
-			t.Fatalf("width %d hid activity: %s", width, bar)
+		if !strings.Contains(action, "file_read") || !strings.Contains(action, "4s") || !strings.Contains(bar, "long") {
+			t.Fatalf("width %d hid activity or feedback: %s / %s", width, action, bar)
 		}
-		if lipgloss.Width(bar) > width || strings.Contains(bar, "\n") {
-			t.Fatalf("width %d overflowed: %s", width, bar)
+		if lipgloss.Width(action) > width || strings.Contains(action, "\n") || lipgloss.Width(bar) > width || strings.Contains(bar, "\n") {
+			t.Fatalf("width %d overflowed: %s / %s", width, action, bar)
 		}
 	}
 }
@@ -80,7 +82,7 @@ func TestQuestionWaitingStatusAndSpinnerResume(t *testing.T) {
 	if cmd != nil || m.spinnerRunning {
 		t.Fatal("spinner kept animating while waiting for an answer")
 	}
-	if bar := ansi.Strip(m.renderStatusBar()); !strings.Contains(bar, "awaiting answer") {
+	if bar := ansi.Strip(m.renderStatusBar()); !strings.Contains(bar, "awaiting answer") || strings.Contains(bar, "?") {
 		t.Fatalf("waiting state missing: %s", bar)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -94,13 +96,13 @@ func TestMaintenanceAndShellBusyStatus(t *testing.T) {
 	m := newTestAppModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.maintenanceCmd("compacting session", nil)
-	if bar := ansi.Strip(m.renderStatusBar()); !strings.Contains(bar, "compacting session") || !strings.Contains(bar, "0s") {
+	if bar := ansi.Strip(m.renderActivityRow()); !strings.Contains(bar, "compacting session") || !strings.Contains(bar, "0s") {
 		t.Fatalf("maintenance state missing: %s", bar)
 	}
 	m.sending = false
 	m.shellPending = 1
 	m.workLabel = ""
-	if bar := ansi.Strip(m.renderStatusBar()); !strings.Contains(bar, "shell") || strings.Contains(bar, "idle") {
+	if bar := ansi.Strip(m.renderActivityRow()); !strings.Contains(bar, "shell") || strings.Contains(bar, "idle") {
 		t.Fatalf("shell state missing: %s", bar)
 	}
 	_, cmd := m.Update(operationalSnapshotMsg{})
@@ -121,7 +123,7 @@ func TestToolActivityUpdatesBusyFooterAndInstructionDeferrals(t *testing.T) {
 	data["error"] = "hook before tool file_read: scoped_instructions_needed: file access is deferred."
 	m.handleActivity(activityMsg{event: chronosstream.Event{Type: chronosstream.EventToolResult, Data: data}})
 	view := ansi.Strip(m.renderTranscript())
-	if strings.Contains(view, "✗") || strings.Contains(view, "· failed") || !strings.Contains(view, "deferred · loading project instructions") {
+	if strings.Contains(view, "  ! ") || strings.Contains(view, "· failed") || !strings.Contains(view, "deferred · loading project instructions") {
 		t.Fatalf("deferral shown as failure: %s", view)
 	}
 	if m.workLabel != "loading project instructions" {
@@ -142,8 +144,8 @@ func TestLocalCommandOwnsCancelAndQueuesFollowup(t *testing.T) {
 	m.input.SetValue("!git status")
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	ctx := m.turnCtx
-	if cmd == nil || ctx == nil || !m.spinnerRunning || !strings.Contains(m.bottomView, "ctrl+c stop") {
-		t.Fatalf("command not active: %s", m.bottomView)
+	if cmd == nil || ctx == nil || !m.spinnerRunning || !strings.Contains(m.renderStatusBar(), "ctrl+c stop") {
+		t.Fatalf("command not active: %s", m.renderStatusBar())
 	}
 	m.input.SetValue("follow-up message")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

@@ -233,7 +233,7 @@ func compactShellResult(text string) string {
 	if decoder.Decode(&result) != nil || decoder.InputOffset() != int64(len(text)) || result.Status != "exited" || result.Exit == nil || *result.Exit != 0 || result.Output == nil || result.ID == "" || result.Artifact != "shell:"+result.ID || result.Refs.ID != result.Artifact {
 		return text
 	}
-	return "Exit 0\n" + *result.Output
+	return "Exit 0 (artifact: " + result.Artifact + ")\n" + *result.Output
 }
 
 func (h *workingContextHook) After(ctx context.Context, evt *hooks.Event) error {
@@ -383,6 +383,12 @@ func (h *workingContextHook) prepareSummary(ctx context.Context, req *model.Chat
 }
 
 func (h *workingContextHook) finishSummary(ctx context.Context, req *model.ChatRequest, resp *model.ChatResponse) error {
+	if resp.StopReason == model.StopReasonMaxTokens && strings.TrimSpace(resp.Content) == "" {
+		return fmt.Errorf("compaction reached its %d-token output limit before returning summary text; original history was kept. Try a model with lower reasoning overhead or a larger output budget", req.MaxTokens)
+	}
+	if resp.StopReason == model.StopReasonFilter || resp.StopReason == model.StopReasonToolCall || len(resp.ToolCalls) != 0 {
+		return fmt.Errorf("compaction did not return a usable text summary (stop reason %q); original history was kept", resp.StopReason)
+	}
 	if strings.TrimSpace(resp.Content) == "" {
 		return nil
 	}

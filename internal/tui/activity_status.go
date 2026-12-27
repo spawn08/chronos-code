@@ -8,6 +8,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+func newActivitySpinner() spinner.Model {
+	return spinner.New(spinner.WithSpinner(spinner.Spinner{
+		Frames: []string{"-", "\\", "|", "/"},
+		FPS:    time.Second / 8,
+	}))
+}
+
 func (m *appModel) workInProgress() bool {
 	return m.sending || m.shellPending > 0
 }
@@ -17,14 +24,14 @@ func (m *appModel) startSpinner() tea.Cmd {
 		return nil
 	}
 	if len(m.spin.Spinner.Frames) == 0 {
-		m.spin = spinner.New(spinner.WithSpinner(spinner.MiniDot))
+		m.spin = newActivitySpinner()
 	}
 	m.spinnerRunning = true
 	return m.spin.Tick
 }
 
 func (m *appModel) activityStatus() string {
-	marker, label := "●", "idle"
+	marker, label := "-", "idle"
 	if m.workInProgress() {
 		label = "running"
 		if len(m.spin.Spinner.Frames) > 0 {
@@ -45,12 +52,15 @@ func (m *appModel) activityStatus() string {
 		}
 	}
 	if m.approval != nil {
-		marker, label = "?", "awaiting approval"
+		marker, label = "", "awaiting approval"
 		if m.approval.question != nil {
 			label = "awaiting answer"
 		}
 	}
-	text := " " + marker + " " + label
+	text := " " + label
+	if marker != "" {
+		text = " " + marker + " " + label
+	}
 	if m.workInProgress() && !m.busyStarted.IsZero() {
 		seconds := max(0, int(time.Since(m.busyStarted).Seconds()))
 		text += fmt.Sprintf(" · %ds", seconds)

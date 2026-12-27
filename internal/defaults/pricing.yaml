@@ -55,6 +55,14 @@ models:
     cache_read: 1
     tiers:
       - { above: 272000, input: 20, output: 75, cache_read: 2 }
+  # FreeHand Azure deployment rates (including explicit cache creation).
+  gpt-6.2-sol:
+    input: 2
+    output: 10
+    cache_read: 0.1
+    cache_write: 2.5
+    tiers:
+      - { above: 272000, input: 4, output: 15, cache_read: 0.2, cache_write: 5 }
   gpt-6.1-sol:
     input: 2
     output: 10

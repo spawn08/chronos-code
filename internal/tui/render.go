@@ -386,6 +386,10 @@ func (m *appModel) inspectTurn(filter string) {
 // since the interactive REPL's viewport does not wrap long lines itself and
 // an overflowing line can visually corrupt the fixed-height layout around it.
 func RenderMarkdownLite(s string, width int) string {
+	return renderMarkdownLite(s, width, wrapText)
+}
+
+func renderMarkdownLite(s string, width int, wrap func(string, int) string) string {
 	if s == "" {
 		return ""
 	}
@@ -409,7 +413,7 @@ func RenderMarkdownLite(s string, width int) string {
 			continue
 		}
 		if text, last, ok := displayMathBlock(lines, i); ok {
-			out = append(out, wrapText("  "+text, width))
+			out = append(out, wrap("  "+text, width))
 			i = last
 			continue
 		}
@@ -429,11 +433,11 @@ func RenderMarkdownLite(s string, width int) string {
 			}
 		}
 		if m := reHeader.FindStringSubmatch(line); m != nil {
-			out = append(out, wrapText(styleHeader.Render(m[2]), width))
+			out = append(out, wrap(styleHeader.Render(m[2]), width))
 			continue
 		}
 		if m := reBlockquote.FindStringSubmatch(line); m != nil {
-			out = append(out, wrapText(styleBlockquote.Render("│ "+inlineStyle(m[1])), width))
+			out = append(out, wrap(styleBlockquote.Render("│ "+inlineStyle(m[1])), width))
 			continue
 		}
 		if m := reBullet.FindStringSubmatch(line); m != nil {
@@ -443,10 +447,10 @@ func RenderMarkdownLite(s string, width int) string {
 				bullet = "•"
 			}
 			line = indent + styleBullet.Render(bullet) + " " + inlineStyle(rest)
-			out = append(out, wrapText(line, width))
+			out = append(out, wrap(line, width))
 			continue
 		}
-		out = append(out, wrapText(inlineStyle(line), width))
+		out = append(out, wrap(inlineStyle(line), width))
 	}
 	return strings.Join(out, "\n")
 }
@@ -501,6 +505,10 @@ func extractFencedBlocks(s string) []string {
 //   - `text`   → match[1 : len-1]
 func inlineStyle(s string) string {
 	var code []string
+	s = renderDocumentLinks(s, func(link string) string {
+		code = append(code, link)
+		return fmt.Sprintf("\x00C%d\x00", len(code)-1)
+	})
 	s = reInlineCode.ReplaceAllStringFunc(s, func(match string) string {
 		code = append(code, styleInlineCode.Render(match[1:len(match)-1]))
 		return fmt.Sprintf("\x00C%d\x00", len(code)-1)
@@ -568,14 +576,14 @@ func SummarizeArgs(args string) string {
 
 // RenderToolCall renders a single tool-call line (name + summarized args).
 func RenderToolCall(name, argSummary string) string {
-	return fmt.Sprintf("  %s %s %s", styleTool.Render("⎿"), styleBold.Render(name), styleDim.Render(argSummary))
+	return fmt.Sprintf("  %s %s %s", styleTool.Render(">"), styleBold.Render(name), styleDim.Render(argSummary))
 }
 
 func toolMarker(marker string) string {
 	switch marker {
-	case "✓":
+	case "+":
 		return styleDiffAdded.Render(marker)
-	case "✗":
+	case "!":
 		return styleError.Render(marker)
 	default:
 		return styleTool.Render(marker)
@@ -587,14 +595,14 @@ func RenderToolActivity(agent, name string, args any, done bool, eventErr any) s
 		return RenderSubagentActivity(agent, args, done, eventErr)
 	}
 	state := "running"
-	marker := "⎿"
+	marker := ">"
 	if done {
 		state = "done"
-		marker = "✓"
+		marker = "+"
 	}
 	if eventErr != nil {
 		state = "failed"
-		marker = "✗"
+		marker = "!"
 	}
 	details := chromeText(summarizeToolArgs(name, args))
 	if eventErr != nil {
@@ -614,9 +622,9 @@ func RenderToolActivity(agent, name string, args any, done bool, eventErr any) s
 // like a stalled turn. unfinished marks a call whose reply ended before the
 // arguments were complete, so the call never ran.
 func RenderToolInputActivity(agent, name string, bytes int, unfinished bool) string {
-	marker, state := "✎", "· writing"
+	marker, state := ">", "· writing"
 	if unfinished {
-		marker, state = "✗", "· not run: reply ended mid-call"
+		marker, state = "!", "· not run: reply ended mid-call"
 	}
 	size := ""
 	if bytes > 0 {
@@ -640,12 +648,12 @@ func RenderSubagentActivity(parent string, args any, done bool, eventErr any) st
 	}
 	task, _ := values["task"].(string)
 	task = SummarizeArgs(task)
-	state, marker := "working", "◇"
+	state, marker := "working", ">"
 	if done {
-		state, marker = "completed", "✓"
+		state, marker = "completed", "+"
 	}
 	if eventErr != nil {
-		state, marker = "failed", "✗"
+		state, marker = "failed", "!"
 		task = summarizeActivityValue(eventErr)
 	}
 	if task != "" {
@@ -813,23 +821,56 @@ func summarizeActivityValue(value any) string {
 	return SummarizeArgs(string(encoded))
 }
 
-// Short prompts read as one line. Longer requests get a narrow gutter,
-// leaving assistant prose and code flush left for terminal selection.
+// Keep prompt text in the terminal's default colors. The marker distinguishes
+// the start of a turn, and wrapped lines align with the message text.
 func renderUserTurn(text string, width int) string {
-	text = boundedTextTail(text, maxItemRenderBytes, maxViewportLines)
+	text = ansi.Strip(boundedTextTail(text, maxItemRenderBytes, maxViewportLines))
 	if width < 5 {
 		return wrapText(text, width)
 	}
-	// Match the composer's inset. A gutter carries the turn boundary across
-	// wrapped lines without printing a role header above every message.
-	body := wrapText(ansi.Strip(text), width-4)
-	lines := strings.Split(body, "\n")
+	lines := strings.Split(wrapTranscriptText(text, width-3), "\n")
 	for i, line := range lines {
-		marker := "│"
+		line, join := takeTranscriptWrap(line)
+		lead := "   "
 		if i == 0 {
-			marker = "❯"
+			lead = " " + styleUserPrefix.Render("❯") + " "
 		}
-		lines[i] = " " + styleLogoAccent.Render(marker) + " " + styleBold.Render(line)
+		lines[i] = lead + line + transcriptPrompt + join
+	}
+	return strings.Join(lines, "\n")
+}
+
+const turnGutter = 4
+
+func turnBodyWidth(width int) int {
+	if width < 12 {
+		return width
+	}
+	return width - turnGutter
+}
+
+// Width is reserved before Markdown and tool output are rendered, so a
+// gutter never clips code, diff markers, or document links.
+func turnThreadGap(width int) string {
+	if turnBodyWidth(width) == width {
+		return ""
+	}
+	return " " + styleSeparator.Render("│")
+}
+
+func renderTurnThread(body string, width int, lead string) string {
+	if body == "" || turnBodyWidth(width) == width {
+		return body
+	}
+	lines := strings.Split(body, "\n")
+	first := " " + styleSeparator.Render(lead) + "  "
+	rest := turnThreadGap(width) + "  "
+	for i, line := range lines {
+		if i == 0 {
+			lines[i] = first + line
+		} else {
+			lines[i] = rest + line
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -935,8 +976,9 @@ func (m *appModel) renderToolExcerptLimit(label, text string, maxBytes, maxLines
 		lines = lines[:maxLines]
 		cut = true
 	}
+	width := turnBodyWidth(m.viewport.Width())
 	var b strings.Builder
-	b.WriteString(truncateToWidth(styleDim.Render("    "+label), m.viewport.Width()))
+	b.WriteString(truncateToWidth(styleDim.Render("    "+label), width))
 	for _, line := range lines {
 		b.WriteByte('\n')
 		style := styleDim
@@ -945,11 +987,11 @@ func (m *appModel) renderToolExcerptLimit(label, text string, maxBytes, maxLines
 		} else if diffColors && strings.HasPrefix(line, "-") {
 			style = styleDiffRemoved
 		}
-		b.WriteString(truncateToWidth(style.Render("    "+line), m.viewport.Width()))
+		b.WriteString(truncateToWidth(style.Render("    "+line), width))
 	}
 	if cut {
 		b.WriteByte('\n')
-		b.WriteString(truncateToWidth(styleDim.Render("    … /inspect for more"), m.viewport.Width()))
+		b.WriteString(truncateToWidth(styleDim.Render("    … /inspect for more"), width))
 	}
 	return b.String()
 }

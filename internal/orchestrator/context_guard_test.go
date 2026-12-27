@@ -291,6 +291,8 @@ func TestContextGuardEffectiveKnownAndUnknownLimits(t *testing.T) {
 		configured int
 		want       int
 	}{
+		{"claude-sonnet-5-5", 400000, 400000},
+		{"gpt-4o", 400000, 128000},
 		{"gpt-4", 128000, 8192},
 		{"gpt-4", 4096, 4096},
 		{"gpt-4", 8192, 8192},

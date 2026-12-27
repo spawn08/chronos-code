@@ -108,7 +108,8 @@ jobs:
           BINARY="chronos-code"
           if [ "${{ matrix.goos }}" = "windows" ]; then BINARY="${BINARY}.exe"; fi
           TAGS="$(make -s grammar-tags)"
-          go build -gcflags="${MODULE}/internal/cli=-l" -gcflags="${MODULE}/internal/eval=-l" -tags "${TAGS}" -ldflags "${LDFLAGS}" -trimpath -buildvcs=true -o "${BINARY}" ./cmd/chronos-code
+          read -ra COMPILER_FLAGS <<< "$(make -s release-compiler-flags)"
+          go build "${COMPILER_FLAGS[@]}" -tags "${TAGS}" -ldflags "${LDFLAGS}" -trimpath -buildvcs=true -o "${BINARY}" ./cmd/chronos-code
       - name: Generate SPDX SBOM
         uses: anchore/sbom-action@v0.17.0
         with:
@@ -123,12 +124,12 @@ jobs:
         run: |
           ARCHIVE_NAME="chronos-code-${BUILD_VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}"
           if [ "${{ matrix.goos }}" = "windows" ]; then
-            zip "${ARCHIVE_NAME}.zip" chronos-code.exe README.md
+            zip "${ARCHIVE_NAME}.zip" chronos-code.exe README.md internal/tui/LICENSE.terminal-selection
             echo "ASSET=${ARCHIVE_NAME}.zip" >> "$GITHUB_ENV"
             cp chronos-code.exe "${ARCHIVE_NAME}.exe"
             echo "PLAIN_ASSET=${ARCHIVE_NAME}.exe" >> "$GITHUB_ENV"
           else
-            tar czf "${ARCHIVE_NAME}.tar.gz" chronos-code README.md
+            tar czf "${ARCHIVE_NAME}.tar.gz" chronos-code README.md internal/tui/LICENSE.terminal-selection
             echo "ASSET=${ARCHIVE_NAME}.tar.gz" >> "$GITHUB_ENV"
             # Plain binary beside the archive: some build environments cannot
             # download or unpack archives, only fetch an asset by URL.

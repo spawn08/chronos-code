@@ -35,6 +35,14 @@ func NewSessionID() string {
 // delete/export) on top of a storage.Storage backend.
 type Manager struct {
 	store storage.Storage
+	usage UsageFiles
+}
+
+// WithUsageFiles adds the local usage ledger to export and deletion.
+// Set it before sharing the manager with callers.
+func (m *Manager) WithUsageFiles(files UsageFiles) *Manager {
+	m.usage = files
+	return m
 }
 
 // NewManager creates a Manager backed by store. The dsn parameter is retained
@@ -118,6 +126,9 @@ func (m *Manager) Delete(ctx context.Context, sessionID string) error {
 	if err := deleter.DeleteSession(ctx, sessionID); err != nil {
 		return fmt.Errorf("delete session %q: %w", sessionID, err)
 	}
+	if err := m.usage.delete(ctx, sessionID); err != nil {
+		return fmt.Errorf("delete session usage %q: %w", sessionID, err)
+	}
 	return nil
 }
 
@@ -149,6 +160,11 @@ func (m *Manager) Export(ctx context.Context, sessionID, path string) error {
 	traces, err := m.store.ListTraces(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("list traces for %q: %w", sessionID, err)
+	}
+
+	traces, err = m.usage.Traces(ctx, sessionID, traces)
+	if err != nil {
+		return fmt.Errorf("list usage for %q: %w", sessionID, err)
 	}
 
 	exported := ExportedSession{

@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/spawn08/chronos-code/indexer/hostshell"
-	"github.com/spawn08/chronos-code/internal/modelinfo"
 )
 
 // Fixed chrome must stay on one row even for provider errors and odd paths.
@@ -21,22 +20,15 @@ func chromeRow(left, right string, width int) string {
 	return left + styleStatusFill.Render(strings.Repeat(" ", max(0, gap))) + right
 }
 
-// A window is per model call, not the sum of all calls in a tool loop.
-// Wait for prompt data before replacing the last window with streamed usage.
+// A window is per completed foreground request, not per turn.
 type contextWindow struct{ used, limit int }
 
 func (m *appModel) currentWindow() contextWindow {
-	usage := m.lastKnownUsage
-	if m.sending && (m.lastUsage.ContextTokens > 0 || m.lastUsage.PromptWindowTokens() > 0) {
-		usage = m.lastUsage
+	window := m.orch.LastRequestContext()
+	if window.InputTokens > 0 {
+		return contextWindow{window.InputTokens, window.Limit}
 	}
-	used := usage.WindowTokens()
-	if used <= 0 {
-		return contextWindow{}
-	}
-	provider, id := m.orch.EffectiveModelInfo()
-	info, _ := modelinfo.Lookup(provider, id)
-	return contextWindow{used, info.ContextWindow}
+	return contextWindow{}
 }
 
 func (w contextWindow) percent() int {
@@ -72,7 +64,7 @@ func usageRail(w contextWindow, cost string, width int) string {
 	if w.used > 0 && w.limit > 0 {
 		pct := w.percent()
 		filled := min(8, pct*8/100)
-		meter = strings.Repeat("▰", filled) + strings.Repeat("▱", 8-filled) + " "
+		meter = "[" + strings.Repeat("#", filled) + strings.Repeat("-", 8-filled) + "] "
 		if pct >= 95 {
 			style = styleStatusHookFail
 		} else if pct >= 80 {
@@ -104,19 +96,19 @@ func (m *appModel) renderStatusBar() string {
 	// Busy state, follow controls and explicit feedback take precedence over
 	// telemetry. A normal completed turn is not a permanent notification.
 	state := ""
-	if m.workInProgress() || m.approval != nil {
+	if (m.workInProgress() && !m.showActivityRow()) || m.approval != nil {
 		state = m.activityStatus()
 	}
 	msg := chromeText(m.statusMsg)
+	followHint := ""
 	if !m.followOutput {
-		hint := "↑ ctrl+end"
+		followHint = "ctrl+end follow"
 		if m.width >= 72 {
-			hint = fmt.Sprintf("scrolled %d%% · ctrl+end follow", int(m.viewport.ScrollPercent()*100))
+			followHint = fmt.Sprintf("scrolled %d%% · ctrl+end follow", int(m.viewport.ScrollPercent()*100))
 			if m.viewportDirty {
-				hint = "new output · ctrl+end follow"
+				followHint = "new output · ctrl+end follow"
 			}
 		}
-		state += "  " + hint
 	}
 	if m.orch.PlanMode() {
 		state += "  plan"
@@ -133,10 +125,25 @@ func (m *appModel) renderStatusBar() string {
 	if m.approval != nil {
 		stateStyle = styleStatusWarning
 	}
-	left := stateStyle.Render(ansi.Truncate(state, m.width, "…"))
+	showMsg := msg != "" && !(m.sending && msg == chromeText(m.workLabel))
+	stateBudget := m.width
+	if showMsg {
+		// Keep a short feedback prefix beside activity on narrow terminals.
+		stateBudget -= min(14, max(0, m.width-17))
+	}
+	if followHint != "" {
+		prefix := "  "
+		if state == "" {
+			prefix = " "
+		}
+		if ansi.StringWidth(state+prefix+followHint) <= stateBudget {
+			state += prefix + followHint
+		}
+	}
+	left := stateStyle.Render(ansi.Truncate(state, stateBudget, "…"))
 	room := m.width - ansi.StringWidth(left) - 1
-	if msg != "" && room > 2 && !(m.sending && msg == m.workLabel) {
-		left += styleHeaderBar.Render("  " + ansi.Truncate(msg, room-2, "…"))
+	if showMsg && room > 1 {
+		left += styleHeaderBar.Render(" " + ansi.Truncate(msg, room-1, "…"))
 		room = m.width - ansi.StringWidth(left) - 1
 	}
 	if room < 3 {
@@ -171,6 +178,9 @@ func (m *appModel) renderStatusBar() string {
 	if room >= 8 {
 		add(styleStatusModel, ansi.Truncate(modelID, room-2, "…"))
 	}
+	if !showMsg && m.framedComposer() && !m.bottomModal && m.inspection == nil {
+		add(styleDim, m.composerHints()[0])
+	}
 	if ident := m.sessionIdentitySegment(); ident != modelID {
 		add(styleStatusRight, ident)
 	}
@@ -191,27 +201,26 @@ func (m *appModel) renderStatusBar() string {
 	if !m.stream {
 		add(styleStatusRight, "batch")
 	}
-	if !m.workInProgress() && m.approval == nil && msg == "" {
-		add(styleDim, "ctrl+f find")
-	}
 	return chromeRow(left, right, m.width)
 }
 
-// Horizontal rules keep the insertion point aligned with the conversation.
-// Hints share the lower rule instead of taking another row of scrollback.
-func (m *appModel) renderComposer() string {
-	if m.width <= 0 {
-		return ""
-	}
+func (m *appModel) framedComposer() bool { return m.height >= 14 }
+
+func (m *appModel) showActivityRow() bool {
+	return m.framedComposer() && m.workInProgress() && !m.bottomModal && m.inspection == nil
+}
+
+func (m *appModel) renderActivityRow() string {
+	return styleStatusLeft.Render(ansi.Truncate(m.activityStatus(), m.width, "…"))
+}
+
+func (m *appModel) composerHints() []string {
 	hints := []string{"ctrl+/ commands", "@ files", "! shell", "ctrl+r history"}
 	value := strings.TrimSpace(m.input.Value())
-	rule := styleSeparator
 	switch {
 	case m.shellPending > 0:
-		rule = styleStatusWarning
 		hints = []string{"ctrl+c stop", "enter queue", hostshell.Name()}
 	case strings.HasPrefix(value, "!"):
-		rule = styleStatusWarning
 		hints = []string{"! " + hostshell.Name(), "enter run", "output stays local"}
 		if m.sending {
 			hints = []string{"! " + hostshell.Name(), "enter queue"}
@@ -221,19 +230,40 @@ func (m *appModel) renderComposer() string {
 		if m.steering != nil && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "@") {
 			hints = append([]string{"enter steer"}, hints...)
 		}
+		if len(m.activeTurnItems) > 0 {
+			hints = append(hints, "ctrl+o tools")
+		}
 	case len(m.inputCompletions()) > 0:
-		hints = []string{"tab complete", "↑↓ select", "enter submit"}
+		hints = []string{"tab complete", "up/down select", "enter submit"}
 	case value != "":
 		hints = []string{"enter send", "shift+enter newline", "ctrl+r history"}
 	case m.hasLastTurn:
-		copyHint := "shift+drag copy"
+		copyHint := "drag to copy"
 		if !m.mouseCapture {
-			copyHint = "drag to copy"
+			copyHint = "drag selects"
 		}
-		hints = []string{"ctrl+y copy", "ctrl+o tools", copyHint}
+		hints = []string{copyHint, "ctrl+o tools", "ctrl+f find", "ctrl+y copy"}
+	}
+	return hints
+}
+
+// Keep the input between two rules, with activity above it and shortcuts in
+// the footer. On short terminals collapse the second rule to save a row.
+func (m *appModel) renderComposer() string {
+	if m.width <= 0 {
+		return ""
+	}
+	rule := styleSeparator
+	if m.shellPending > 0 || strings.HasPrefix(strings.TrimSpace(m.input.Value()), "!") {
+		rule = styleStatusWarning
+	}
+	divider := rule.Render(strings.Repeat("─", m.width))
+	body := truncateToWidth(indentLines(m.input.View(), " "), m.width)
+	if m.framedComposer() {
+		return joinLayout(divider, body, divider)
 	}
 	text := ""
-	for _, hint := range hints {
+	for _, hint := range m.composerHints() {
 		next := hint
 		if text != "" {
 			next = text + "  ·  " + hint
@@ -243,13 +273,10 @@ func (m *appModel) renderComposer() string {
 		}
 		text = next
 	}
-	top := rule.Render(strings.Repeat("─", m.width))
-	bottom := top
 	if text != "" {
-		bottom = rule.Render("──") + styleKeyHint.Render(" "+text+" ") + rule.Render(strings.Repeat("─", m.width-ansi.StringWidth(text)-4))
+		divider = rule.Render("──") + styleKeyHint.Render(" "+text+" ") + rule.Render(strings.Repeat("─", m.width-ansi.StringWidth(text)-4))
 	}
-	body := indentLines(m.input.View(), " ")
-	return joinLayout(top, truncateToWidth(body, m.width), bottom)
+	return joinLayout(divider, body)
 }
 
 // A stable vertical list leaves room for descriptions and does not move the
@@ -259,7 +286,14 @@ func (m *appModel) renderCommandCompletions(choices []string) string {
 		return ""
 	}
 	selected := max(0, min(m.completionIdx, len(choices)-1))
-	n := min(len(choices), max(1, m.height-workspaceHeight-statusHeight-2-m.input.Height()-1))
+	reserved := workspaceHeight + statusHeight + 2 + m.input.Height()
+	if m.framedComposer() {
+		reserved++
+	}
+	if m.workInProgress() && m.framedComposer() {
+		reserved++
+	}
+	n := min(len(choices), max(1, m.height-reserved))
 	first := max(0, min(selected-n/2, len(choices)-n))
 	hints := commandHints()
 	rows := make([]string, n)

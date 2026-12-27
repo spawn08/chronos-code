@@ -38,11 +38,12 @@ func (h deliveryBudgetHook) Before(ctx context.Context, event *hooks.Event) erro
 		return err
 	}
 	if err := h.usage.Before(ctx, event); err != nil {
-		if event.Metadata != nil {
-			if reserved, ok := event.Metadata[budgetReservationMetadataKey].(budgetReservation); ok {
-				delete(event.Metadata, budgetReservationMetadataKey)
-				return errors.Join(err, reserved.tracker.ReconcileUsage(reserved.id, model.Usage{}))
-			}
+		if _, admitted := event.Metadata[sessionUsageAdmissionKey]; admitted {
+			err = errors.Join(err, h.session.orchestrator.finishSessionUsage(h.session.withFallbackSession(ctx), event, sessionUsageRecord{}))
+		}
+		if reserved, ok := event.Metadata[budgetReservationMetadataKey].(budgetReservation); ok {
+			delete(event.Metadata, budgetReservationMetadataKey)
+			err = errors.Join(err, reserved.tracker.ReconcileUsage(reserved.id, model.Usage{}))
 		}
 		return err
 	}

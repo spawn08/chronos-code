@@ -1,8 +1,10 @@
 package config
 
 import (
-	"gopkg.in/yaml.v3"
+	"slices"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestRuntimeToolsEmbeddedDefaults(t *testing.T) {
@@ -13,14 +15,23 @@ func TestRuntimeToolsEmbeddedDefaults(t *testing.T) {
 	if !cfg.Tools.ShellFirst || !cfg.Tools.Journal || !cfg.Tools.DeferredSchemas || !cfg.Tools.LeanContext || cfg.Tools.YieldMilliseconds <= 0 || cfg.Tools.MaxBackgroundTools <= 0 || cfg.Tools.UnaryOutputTokens <= 0 {
 		t.Fatalf("recovery defaults are incomplete: %+v", cfg.Tools)
 	}
-	core := map[string]bool{}
-	for _, name := range cfg.Tools.CoreTools {
-		core[name] = true
+	want := []string{"file_read", "file_edit", "file_write", "shell", "discover_tools", "call_tool"}
+	if !slices.Equal(cfg.Tools.CoreTools, want) {
+		t.Fatalf("embedded core tools = %v, want %v", cfg.Tools.CoreTools, want)
 	}
-	for _, name := range []string{"file_read", "file_write", "shell", "file_edit", "codebase_search", "skill", "discover_tools", "call_tool"} {
-		if !core[name] {
-			t.Errorf("missing core tool %s", name)
-		}
+}
+
+func TestRuntimeToolsOverlayReplacesCoreTools(t *testing.T) {
+	base, err := loadEmbeddedDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergeConfig(base, mustConfig(t, "tools:\n  core_tools: [file_read, file_edit, codebase_search]\n"), "project")
+	if want := []string{"file_read", "file_edit", "codebase_search"}; !slices.Equal(base.Tools.CoreTools, want) {
+		t.Fatalf("project core tools = %v, want %v", base.Tools.CoreTools, want)
+	}
+	if !base.Tools.DeferredSchemas || !base.Tools.Journal {
+		t.Fatal("core tool overlay changed undeclared runtime controls")
 	}
 }
 

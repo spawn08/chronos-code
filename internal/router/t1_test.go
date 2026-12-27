@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/spawn08/chronos/engine/model"
 )
 
 // fakeClassifier is a test double for Classifier that returns a canned
@@ -108,6 +110,28 @@ func TestClassifyWithFallback_NoT1ConfiguredFallsBackUnmatched(t *testing.T) {
 	intent, agent, matched := r.ClassifyWithFallback(context.Background(), "xyzzy plugh")
 	if matched || intent != "code" || agent != "coder" {
 		t.Fatalf("ClassifyWithFallback() = (%q, %q, %v), want (%q, %q, false)", intent, agent, matched, "code", "coder")
+	}
+}
+
+type truncatedClassifierProvider struct{ model.Provider }
+
+func (truncatedClassifierProvider) Chat(context.Context, *model.ChatRequest) (*model.ChatResponse, error) {
+	return &model.ChatResponse{Content: "review", StopReason: model.StopReasonMaxTokens}, nil
+}
+
+func TestClassifyWithFallback_RejectsTruncatedIntent(t *testing.T) {
+	cfg, err := Parse([]byte(routingYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Router.ClassificationPrompt = "Return one intent."
+	r, err := New(cfg, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetT1(NewT1Classifier(truncatedClassifierProvider{}, cfg))
+	if intent, agent, matched := r.ClassifyWithFallback(context.Background(), "xyzzy plugh"); matched || intent != "code" || agent != "coder" {
+		t.Fatalf("truncated intent should fall back to coder, got (%q, %q, %v)", intent, agent, matched)
 	}
 }
 

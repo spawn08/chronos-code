@@ -77,6 +77,12 @@ func (d *Distiller) Suggest(ctx context.Context, report *Report) (*Suggestion, e
 	if err != nil {
 		return nil, fmt.Errorf("learning: distill: %w", err)
 	}
+	if resp == nil {
+		return nil, fmt.Errorf("learning: distill returned no response")
+	}
+	if resp.StopReason == model.StopReasonMaxTokens || resp.StopReason == model.StopReasonFilter || resp.StopReason == model.StopReasonToolCall || len(resp.ToolCalls) != 0 {
+		return nil, fmt.Errorf("learning: distill returned an incomplete response (stop reason %q)", resp.StopReason)
+	}
 
 	var mr modelResponse
 	if err := yaml.Unmarshal([]byte(stripCodeFence(resp.Content)), &mr); err != nil {

@@ -241,10 +241,10 @@ func RenderToolResultActivity(agent, name string, args any, eventErr any, out to
 	if name == "spawn_subagent" || eventErr != nil || (!out.failed && out.summary == "") {
 		return RenderToolActivity(agent, name, args, true, eventErr)
 	}
-	state, marker := "done", "✓"
+	state, marker := "done", "+"
 	summary := styleDim.Render(" · " + out.summary)
 	if out.failed {
-		state, marker = "failed", "✗"
+		state, marker = "failed", "!"
 		summary = styleError.Render(" · " + out.summary)
 	}
 	details := summarizeToolArgs(name, args)
@@ -257,12 +257,12 @@ func RenderToolResultActivity(agent, name string, args any, eventErr any, out to
 
 // renderToolPreview draws the inline output excerpt under a tool line.
 func (m *appModel) renderToolPreview(lines []string) string {
-	width := m.viewport.Width()
+	width := turnBodyWidth(m.viewport.Width())
 	rendered := make([]string, len(lines))
 	for i, line := range lines {
 		prefix := "      "
 		if i == 0 {
-			prefix = "    ⎿ "
+			prefix = "    > "
 		}
 		rendered[i] = truncateToWidth(styleDim.Render(prefix+ansi.Strip(line)), width)
 	}

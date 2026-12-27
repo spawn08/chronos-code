@@ -235,8 +235,9 @@ fast if waiting would deadlock an ancestor.
 
 ## Build and measurement
 
-Every build is pure Go and includes the same parsers; `make build-core` only
-writes a separately named binary with `CGO_ENABLED=0` forced. `make size-check`
+The standard and core builds are pure Go and include the same parsers.
+`make build-core` writes a separate `chronos-code-core` binary without the
+eval commands or LSP tools. `make size-check`
 and `make size-check-core` enforce 56 MiB. CI reads the Go toolchain version
 from `go.mod`.
 

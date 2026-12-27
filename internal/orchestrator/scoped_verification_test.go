@@ -10,6 +10,7 @@ import (
 
 	"github.com/spawn08/chronos/storage"
 
+	"github.com/spawn08/chronos-code/indexer/hostshell"
 	"github.com/spawn08/chronos-code/internal/execution"
 	"github.com/spawn08/chronos-code/internal/router"
 	"github.com/spawn08/chronos-code/internal/security"
@@ -155,6 +156,12 @@ func TestBackgroundExitScanStalesPriorCheckWithoutConsumingOutput(t *testing.T) 
 	}
 	scopedReceipt(t, runtime, "go test ./...", "", runtime.ledger.Revision())
 	command := "sleep 0.05; printf 'package root\\n// late write\\n' > main.go; printf EXIT_MARKER"
+	switch hostshell.Name() {
+	case "cmd":
+		command = "(echo package root&echo // late write)>main.go && echo EXIT_MARKER"
+	case "powershell", "pwsh":
+		command = "Set-Content -LiteralPath main.go -Value @('package root', '// late write') -ErrorAction Stop; Write-Output EXIT_MARKER"
+	}
 	result, err := security.NewBackgroundShellTool(runtime.workspaceRoot, time.Second, nil, runtime.backgroundShells).Handler(ctx, map[string]any{"command": command, "block_until_ms": 0})
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +172,9 @@ func TestBackgroundExitScanStalesPriorCheckWithoutConsumingOutput(t *testing.T) 
 	for {
 		snapshots := runtime.backgroundShells.Snapshots(ctx)
 		if len(snapshots) == 1 && snapshots[0].Exited {
+			if snapshots[0].ExitCode != 0 {
+				t.Fatalf("background writer failed: %#v", snapshots[0])
+			}
 			break
 		}
 		if time.Now().After(deadline) {
@@ -207,7 +217,7 @@ func TestDevelopmentServersRemainPotentialBackgroundWriters(t *testing.T) {
 
 func TestScopedShellPlanKeepsLiteralDirectoriesAndRejectsDynamicCD(t *testing.T) {
 	steps := planShellEvidenceAt(`cd 'nested module' && CI=1 go test ./...`, "/workspace")
-	if len(steps) != 1 || steps[0].directory != "/workspace/nested module" || steps[0].scopeCommand != "CI=1 go test ./..." {
+	if len(steps) != 1 || steps[0].directory != filepath.Join("/workspace", "nested module") || steps[0].scopeCommand != "CI=1 go test ./..." {
 		t.Fatalf("literal plan: %#v", steps)
 	}
 	for _, command := range []string{"cd missing; go test ./...", "cd $MODULE && go test ./...", "cd - && go test ./...", "cd nested | cat && go test ./..."} {

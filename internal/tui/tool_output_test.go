@@ -86,7 +86,7 @@ func TestActivityShowsRealOutputInsteadOfCompressedJSON(t *testing.T) {
 		m.handleActivity(activityMsg{ctx: m.ctx, event: event})
 	}
 	got := ansi.Strip(m.renderTranscript())
-	for _, want := range []string{"✗ @coder shell · failed", "go test ./...", "exit 1", "⎿", "FAIL pkg/broken", "… +197 lines"} {
+	for _, want := range []string{"! @coder shell · failed", "go test ./...", "exit 1", ">", "FAIL pkg/broken", "… +197 lines"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("collapsed transcript missing %q:\n%s", want, got)
 		}

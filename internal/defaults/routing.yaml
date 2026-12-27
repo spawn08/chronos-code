@@ -49,7 +49,7 @@ implementation_paths:
     max_tool_calls: 24
     graph: "L0-L3"
     plan: "durable-or-working-plan"
-    hint: "map dependencies and acceptance criteria; when durable planning is useful, spawn planner for the next few verifiable steps, track them with update_plan, and re-plan after each frontier; verify every deliverable"
+    hint: "map dependencies and acceptance criteria; when durable planning is useful, plan the next few verifiable steps (delegate an independent planning pass if useful), track them with update_plan, and re-plan after each frontier; verify every deliverable"
 
 # Task complexity and kind to model mapping. Undeclared cells fall back to
 # medium/edit so model selection is deterministic for every classification.

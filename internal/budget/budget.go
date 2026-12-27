@@ -86,6 +86,31 @@ type SessionCost struct {
 	SpentMicrodollars    Microdollars
 	ReservedMicrodollars Microdollars
 	UnpricedCalls        int64
+	HistoryIncomplete    bool
+}
+
+// RestoreCost seeds reconciled usage before the session's first reservation.
+func (t *Tracker) RestoreCost(sessionID string, cost SessionCost) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	cost.ReservedMicrodollars = 0
+	t.costs[sessionID] = cost
+}
+
+// MarkHistoryIncomplete flags spend that could not be fully accounted for.
+func (t *Tracker) MarkHistoryIncomplete(sessionID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	cost := t.costs[sessionID]
+	cost.HistoryIncomplete = true
+	t.costs[sessionID] = cost
+}
+
+// SetUSDCap changes admission without discarding prior spend or reservations.
+func (t *Tracker) SetUSDCap(cap Microdollars) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.usdCap = cap
 }
 
 // ReservationID identifies an outstanding pre-call cost reservation.

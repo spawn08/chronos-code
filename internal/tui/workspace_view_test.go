@@ -111,8 +111,9 @@ func TestWorkspaceComposerAndMenuLayout(t *testing.T) {
 	m.operational.Branch = "feature/native-command-runner"
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 	screen := ansi.Strip(m.View().Content)
-	if strings.Index(screen, "Branch:") < strings.Index(screen, "ctrl+/ commands") || !strings.Contains(screen, "editor") {
-		t.Fatalf("checkout missing or above composer:\n%s", screen)
+	rows := strings.Split(screen, "\n")
+	if !strings.Contains(rows[len(rows)-2], "Branch:") || !strings.Contains(rows[len(rows)-2], "editor") || !strings.Contains(rows[len(rows)-1], "ctrl+/ commands") {
+		t.Fatalf("expected checkout in header and command hint in footer:\n%s", screen)
 	}
 	m.input.SetValue("/mo")
 	m.resizeViewport()

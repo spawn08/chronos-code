@@ -29,12 +29,12 @@ type activityRenderCache struct {
 }
 
 func (m *appModel) renderActivityItem(item *turnItem, content string) string {
-	key := activityRenderKey{content: item.content, args: item.args, result: item.result, failure: item.failure, plan: item.plan, editPreview: item.editPreview, width: m.viewport.Width(), expanded: m.toolsExpanded, editApplied: item.editApplied, activity: item.activity}
+	key := activityRenderKey{content: item.content, args: item.args, result: item.result, failure: item.failure, plan: item.plan, editPreview: item.editPreview, width: turnBodyWidth(m.viewport.Width()), expanded: m.toolsExpanded, editApplied: item.editApplied, activity: item.activity}
 	if cache := item.activityCache; cache != nil && cache.key == key && slices.Equal(cache.preview, item.preview) {
 		return cache.rendered
 	}
 	line := content
-	if width := m.viewport.Width(); width > 0 {
+	if width := key.width; width > 0 {
 		line = ansi.Truncate(content, width, "…")
 	}
 	if item.editApplied && item.editPreview != "" {
@@ -45,7 +45,7 @@ func (m *appModel) renderActivityItem(item *turnItem, content string) string {
 		if len(plan) < len(item.plan) {
 			line += "\n" + styleDim.Render("    plan preview · /inspect shows the full plan")
 		}
-		line += "\n" + indentLines(RenderMarkdownLite(plan, max(1, m.viewport.Width()-4)), "    ")
+		line += "\n" + indentLines(RenderMarkdownLite(plan, max(1, key.width-4)), "    ")
 	}
 	if !m.toolsExpanded && len(item.preview) > 0 {
 		line += "\n" + m.renderToolPreview(item.preview)
@@ -77,11 +77,12 @@ func (m *appModel) renderCollapsedItems(items []turnItem) string {
 		if i > 0 {
 			b.WriteByte('\n')
 			if items[i-1].kind != turnItemActivity || items[i].kind != turnItemActivity {
+				b.WriteString(turnThreadGap(m.viewport.Width()))
 				b.WriteByte('\n')
 			}
 		}
 		if items[i].kind != turnItemActivity || items[i].activity != activityTool {
-			b.WriteString(m.renderOneItem(&items[i]))
+			b.WriteString(m.renderThreadItem(&items[i]))
 			i++
 			continue
 		}
@@ -97,11 +98,11 @@ func (m *appModel) renderCollapsedItems(items []turnItem) string {
 
 func (m *appModel) renderActivityRun(run []turnItem) string {
 	if len(run) == 1 {
-		return m.renderOneItem(&run[0])
+		return m.renderThreadItem(&run[0])
 	}
 	var b strings.Builder
-	width := m.viewport.Width()
-	label := styleTool.Render("  ▸ ") + styleBold.Render(fmt.Sprintf("%d tool calls", len(run)))
+	width := turnBodyWidth(m.viewport.Width())
+	label := styleDim.Render(fmt.Sprintf("%d tool calls", len(run)))
 	// Show what the batch did, not three repeated help commands. Keep the
 	// original count and all individual rows available in expanded view.
 	counts := map[string]int{}
@@ -132,21 +133,15 @@ func (m *appModel) renderActivityRun(run []turnItem) string {
 		}
 		details = append(details, fmt.Sprintf("%d %s", n, name))
 	}
-	if summary := strings.Join(details, ", "); summary != "" && ansi.StringWidth(label)+len(summary)+20 <= width {
+	if summary := strings.Join(details, ", "); summary != "" && ansi.StringWidth(label+" · "+summary) <= width {
 		label += styleDim.Render(" · " + summary)
 	}
-	for _, hint := range []string{"ctrl+o expand", "/inspect"} {
-		if width > 0 && ansi.StringWidth(label)+3+len(hint) > width {
-			break
-		}
-		label += styleDim.Render(" · " + hint)
-	}
-	b.WriteString(truncateToWidth(label, width))
+	b.WriteString(renderTurnThread(truncateToWidth(label, width), m.viewport.Width(), "├"))
 	for i := range run {
 		item := &run[i]
-		if i == len(run)-1 || item.plan != "" || (item.editApplied && item.editPreview != "") || activityNeedsPeek(item.content) {
+		if item.plan != "" || (item.editApplied && item.editPreview != "") || item.failure != "" || activityNeedsPeek(item.content) {
 			b.WriteByte('\n')
-			b.WriteString(m.renderOneItem(item))
+			b.WriteString(m.renderThreadItem(item))
 		}
 	}
 	return b.String()

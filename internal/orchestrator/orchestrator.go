@@ -70,10 +70,14 @@ type Orchestrator struct {
 	graphStore graph.Backend
 	graphScope *graph.IndexScope
 
-	sessionMgr *session.Manager
-	sessions   map[string]string // agentID -> current sessionID
-	sessionMu  sync.RWMutex
-	cacheStats cacheStatsTracker
+	sessionMgr           *session.Manager
+	sessions             map[string]string // agentID -> current sessionID
+	sessionMu            sync.RWMutex
+	cacheStats           cacheStatsTracker
+	sessionUsageMu       sync.RWMutex
+	sessionUsageContexts map[string]RequestContext
+	usageFiles           session.UsageFiles
+	writeUsageFiles      bool
 	// taskPlans backs the update_plan tool and the end-of-turn completion gate.
 	taskPlans *taskPlanStore
 
@@ -240,7 +244,8 @@ const (
 // checkpoint data directly, without the cost (and API-key requirements) of
 // spinning up a full Orchestrator.
 func OpenStorageForCLI(cfg *config.Config) (storage.Storage, string, error) {
-	return openStorage(cfg)
+	store, dsn, _, _, err := openStorage(cfg)
+	return store, dsn, err
 }
 
 // New builds an Orchestrator: it loads/builds every configured agent, wires
@@ -265,7 +270,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	runtimeConfig := *cfg
 	runtimeConfig.Workspace.Root = paths.Root
 	cfg = &runtimeConfig
-	store, dsn, err := openStorage(cfg)
+	store, dsn, usageFiles, writeUsageFiles, err := openStorage(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open storage: %w", err)
 	}
@@ -275,7 +280,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	var learningStore *learning.SQLStore
 	var languageServerManager *lsp.Manager
 	var mcpRuntimes []*mcpdiscover.Runtime
-	orch := &Orchestrator{store: store, cfg: cfg}
+	orch := &Orchestrator{store: store, cfg: cfg, usageFiles: usageFiles, writeUsageFiles: writeUsageFiles}
 	defer func() {
 		if err == nil {
 			return
@@ -314,7 +319,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 	}
 	projectDir := paths.LegacyDir
 
-	sessionMgr := session.NewManager(store, dsn)
+	sessionMgr := session.NewManager(store, dsn).WithUsageFiles(orch.usageFiles)
 	active := selectPrimaryAgent(agents, order)
 	sessions := setupSessions(ctx, cfg, sessionMgr, agents, active, resumeSessionID)
 
@@ -374,7 +379,7 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		orch.toolSupervisor = &toolSupervisor{runs: map[string]*supervisedTool{}, active: map[string]string{}, gate: make(chan struct{}, cfg.Tools.MaxBackgroundTools), yield: time.Duration(cfg.Tools.YieldMilliseconds) * time.Millisecond, store: store}
 	}
 	installWorkspaceShells(agents, root, time.Duration(policy.MaxExecSeconds)*time.Second, policy, orch.backgroundShells)
-	setupWebSearch(cfg.WebSearch, agents, nil)
+	setupWebSearch(cfg, agents, nil)
 	if cfg.Server.DeliveryHTTP.RequestURL != "" || cfg.Server.DeliveryHTTP.ObservationURL != "" {
 		observedHTTP, err := newDeliveryHTTPTool(cfg.Server.DeliveryHTTP)
 		if err != nil {
@@ -475,6 +480,8 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 		graphStore:         graphStore,
 		graphScope:         graphScope,
 		sessionMgr:         sessionMgr,
+		usageFiles:         orch.usageFiles,
+		writeUsageFiles:    orch.writeUsageFiles,
 		sessions:           sessions,
 		router:             rt,
 		routingConfig:      routingConfig,
@@ -552,6 +559,9 @@ func New(ctx context.Context, cfg *config.Config, resumeSessionID string) (_ *Or
 			fmt.Fprintf(os.Stderr, "warning: watch MCP discovery sources: %v\n", err)
 		}
 	}
+	if err := orch.restoreSessionUsage(ctx, orch.CurrentSessionID()); err != nil {
+		return nil, err
+	}
 	return orch, nil
 }
 
@@ -579,6 +589,7 @@ func installWorkspaceShells(agents map[string]*agent.Agent, root string, timeout
 			a.Tools.Register(replacement)
 		}
 		if installed && shells != nil {
+			a.Tools.Register(security.NewListShellsTool(shells))
 			a.Tools.Register(security.NewAwaitShellTool(shells))
 			a.Tools.Register(security.NewKillShellTool(shells))
 		}
@@ -885,8 +896,11 @@ func (h budgetHook) Before(ctx context.Context, evt *hooks.Event) error {
 			modelID = provider.Model()
 		}
 	}
-	tracker := h.orchestrator.currentUSDBudget()
 	sessionID := storage.SessionFromContext(ctx)
+	if err := h.orchestrator.restoreSessionUsage(ctx, sessionID); err != nil {
+		return err
+	}
+	tracker := h.orchestrator.currentUSDBudget()
 	id, err := tracker.Reserve(sessionID, modelID,
 		tokenCounterForEvent(evt, modelID).CountTokens(req.Messages), req.MaxTokens)
 	if err != nil {
@@ -895,12 +909,15 @@ func (h budgetHook) Before(ctx context.Context, evt *hooks.Event) error {
 				evt.Metadata = make(map[string]any)
 			}
 			evt.Metadata[budgetUnpricedMetadataKey] = budgetUnpriced{tracker: tracker, sessionID: sessionID}
-			return nil
+			return h.orchestrator.beginSessionUsage(ctx, evt)
 		}
 		return fmt.Errorf("reserve model cost: %w", err)
 	}
 	if evt.Metadata == nil {
 		evt.Metadata = make(map[string]any)
+	}
+	if err := h.orchestrator.beginSessionUsage(ctx, evt); err != nil {
+		return errors.Join(err, tracker.ReconcileUsage(id, model.Usage{}))
 	}
 	evt.Metadata[budgetReservationMetadataKey] = budgetReservation{tracker: tracker, id: id}
 	return nil
@@ -936,23 +953,33 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	}
 	if unpriced, ok := evt.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
 		delete(evt.Metadata, budgetUnpricedMetadataKey)
-		if resp, ok := evt.Output.(*model.ChatResponse); ok && resp != nil && evt.Error == nil {
+		if resp, ok := evt.Output.(*model.ChatResponse); ok && reportedSessionUsage(resp) {
 			unpriced.tracker.RecordUnpriced(unpriced.sessionID, resp.Usage)
+			return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, 0, true)
 		}
-		return nil
+		return h.orchestrator.finishUnsuccessfulSessionUsage(ctx, evt)
 	}
 	reservation, ok := evt.Metadata[budgetReservationMetadataKey].(budgetReservation)
 	if !ok {
 		return nil
 	}
 	delete(evt.Metadata, budgetReservationMetadataKey)
-	var usage model.Usage
-	if evt.Error == nil {
-		if resp, ok := evt.Output.(*model.ChatResponse); ok && resp != nil {
-			usage = resp.Usage
-		}
+	resp, _ := evt.Output.(*model.ChatResponse)
+	if !reportedSessionUsage(resp) {
+		return errors.Join(reservation.tracker.ReconcileUsage(reservation.id, model.Usage{}), h.orchestrator.finishUnsuccessfulSessionUsage(ctx, evt))
 	}
-	return reservation.tracker.ReconcileUsage(reservation.id, usage)
+	price, err := reservation.tracker.ReservedPrice(reservation.id)
+	if err != nil {
+		return err
+	}
+	spent, err := price.IncurredCost(resp.Usage)
+	if err != nil {
+		return errors.Join(err, reservation.tracker.ReconcileUsage(reservation.id, model.Usage{}), h.orchestrator.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: true}))
+	}
+	if err := reservation.tracker.ReconcileUsage(reservation.id, resp.Usage); err != nil {
+		return errors.Join(err, h.orchestrator.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: true}))
+	}
+	return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, spent, false)
 }
 
 // Bind IDs up front for tool and broker contexts, but only persist the primary
@@ -1630,21 +1657,27 @@ func projectDocsSummarizer(cfg *config.Config) projectdocs.Summarizer {
 	if err != nil {
 		return nil
 	}
-	modelID := cfg.Router.Model.Model
 	return func(ctx context.Context, text string) (string, error) {
-		resp, err := provider.Chat(ctx, &model.ChatRequest{
-			Model:     modelID,
-			MaxTokens: 4000,
-			Messages: []model.Message{
-				{Role: model.RoleSystem, Content: "Condense the following project instructions to fit a much smaller token budget, preserving every concrete rule, convention, and constraint. Drop prose and examples, not obligations."},
-				{Role: model.RoleUser, Content: text},
-			},
-		})
-		if err != nil {
-			return "", fmt.Errorf("summarize project instructions: %w", err)
-		}
-		return resp.Content, nil
+		return summarizeProjectDocs(ctx, provider, text)
 	}
+}
+
+func summarizeProjectDocs(ctx context.Context, provider model.Provider, text string) (string, error) {
+	resp, err := provider.Chat(ctx, &model.ChatRequest{
+		Model:     provider.Model(),
+		MaxTokens: 4000,
+		Messages: []model.Message{
+			{Role: model.RoleSystem, Content: "Condense the following project instructions to fit a much smaller token budget, preserving every concrete rule, convention, and constraint. Drop prose and examples, not obligations."},
+			{Role: model.RoleUser, Content: text},
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("summarize project instructions: %w", err)
+	}
+	if resp == nil || strings.TrimSpace(resp.Content) == "" || len(resp.ToolCalls) != 0 || (resp.StopReason != "" && resp.StopReason != model.StopReasonEnd) {
+		return "", fmt.Errorf("summarize project instructions: no complete text summary")
+	}
+	return resp.Content, nil
 }
 
 // setupSkills discovers the merged native/provider skill catalog and, for
@@ -2806,6 +2839,15 @@ func (o *Orchestrator) workflowHint(agentID, intent, specialist string, matched 
 			return ""
 		}
 	}
+	if active := o.agents[agentID]; active != nil && matched {
+		matched = false
+		for _, child := range active.SubAgents {
+			if child != nil && child.ID == specialist {
+				matched = true
+				break
+			}
+		}
+	}
 	return formatRoutingHint(agentID, intent, specialist, matched, ppd)
 }
 
@@ -2822,7 +2864,7 @@ func formatRoutingHint(agentID, intent, specialist string, matched bool, ppd *ro
 		if ppd.Action == router.PPDActionDelegate || ppd.Reason == "explicit_ppd" {
 			parts = append(parts, ppdLoopDirective)
 		} else {
-			parts = append(parts, "PPD hint: this request spans several files or packages. If it needs a dependency-ordered plan, spawn_subagent "+ppdPlannerAgent+" for the next few verifiable steps and track them with update_plan; retain ownership of implementation and verification.")
+			parts = append(parts, "PPD hint: this request spans several files or packages. If it needs a dependency-ordered plan, plan the next few verifiable steps (optionally delegate to a dynamic subagent) and track them with update_plan; retain ownership of implementation and verification.")
 		}
 	}
 	return strings.Join(parts, "\n")
@@ -2835,10 +2877,10 @@ const ppdPlannerAgent = "planner"
 // plan run by the primary agent: plan a short frontier, verify each item, then
 // re-plan.
 const ppdLoopDirective = "PPD requested: run this as a rolling plan. " +
-	"1. spawn_subagent " + ppdPlannerAgent + " for the next frontier only: at most 6 steps, each with target paths and one verification command with its expected result. " +
+	"1. Plan the next frontier only (optionally delegate a focused planning pass): at most 6 steps, each with target paths and one verification command with its expected result. " +
 	"2. Record those steps with update_plan, putting each step's verification command in its item. " +
-	"3. Work one item at a time; mark an item completed only after its verification command passed. Independent items with disjoint files may go to parallel coder subagents. " +
-	"4. When the frontier is done, a verification fails three times, or evidence contradicts the plan, spawn_subagent " + ppdPlannerAgent + " again with the results and the remaining goal. " +
+	"3. Work one item at a time; mark an item completed only after its verification command passed. Independent items with disjoint files may go to parallel task-specific subagents. " +
+	"4. When the frontier is done, a verification fails three times, or evidence contradicts the plan, re-plan using the results and the remaining goal. " +
 	"5. Finish only when the original request is satisfied and verified."
 
 // Route classifies message via the T0 intent router, falling back to the T1
@@ -3958,9 +4000,7 @@ func (o *Orchestrator) BudgetStatusLine() string {
 // SetUSDCap configures the per-session model cost cap in microdollars. A cap
 // less than or equal to zero is unlimited. Configure it before issuing calls.
 func (o *Orchestrator) SetUSDCap(cap budget.Microdollars) {
-	o.budgetMu.Lock()
-	o.usdBudget = budget.NewTrackerWithUSDCap(0, 0, cap)
-	o.budgetMu.Unlock()
+	o.currentUSDBudget().SetUSDCap(cap)
 }
 
 // SessionCost returns model usage and USD cost for the active session.
@@ -4251,13 +4291,13 @@ func (o *Orchestrator) Close() error {
 	return o.closeErr
 }
 
-func openStorage(cfg *config.Config) (storage.Storage, string, error) {
+func openStorage(cfg *config.Config) (storage.Storage, string, session.UsageFiles, bool, error) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
 	paths, err := cfg.ResolveProjectPaths("")
 	if err != nil {
-		return nil, "", fmt.Errorf("resolve storage paths: %w", err)
+		return nil, "", "", false, fmt.Errorf("resolve storage paths: %w", err)
 	}
 	backend := "sqlite"
 	dsn := paths.SessionsDB
@@ -4268,41 +4308,45 @@ func openStorage(cfg *config.Config) (storage.Storage, string, error) {
 			backend = cfg.Defaults.Storage.Backend
 		}
 	}
+	usageFiles, writeUsageFiles, err := resolveUsageFiles(cfg.Session.UsageBackend, backend, dsn)
+	if err != nil {
+		return nil, "", "", false, err
+	}
 	switch backend {
 	case "sqlite":
 		if err := migrateDefaultDatabase(context.Background(), paths, dsn, "sessions.db", configuredDSN); err != nil {
-			return nil, "", err
+			return nil, "", "", false, err
 		}
 		if dir := filepath.Dir(dsn); dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") && dir != "." && dir != "" {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return nil, "", fmt.Errorf("create storage dir %s: %w", dir, err)
+				return nil, "", "", false, fmt.Errorf("create storage dir %s: %w", dir, err)
 			}
 		}
 		// Use the append-oriented journal only for managed local databases.
 		// Preserve the plain path for callers, and never rewrite custom DSNs.
 		connection := dsn
 		if dsn == filepath.Join(paths.Dir, "sessions.db") && cfg.SessionsDBOverride == "" &&
-			(configuredDSN == "" || configuredDSN == filepath.Join(config.ConfigDirName, "sessions.db")) && !strings.Contains(dsn, "?") {
+			(configuredDSN == "" || filepath.Clean(configuredDSN) == filepath.Join(config.ConfigDirName, "sessions.db")) && !strings.Contains(dsn, "?") {
 			connection += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
 		}
 		store, err := sqlite.New(connection)
 		if err != nil {
-			return nil, "", fmt.Errorf("sqlite: %w", err)
+			return nil, "", "", false, fmt.Errorf("sqlite: %w", err)
 		}
 		if err := store.Migrate(context.Background()); err != nil {
-			return nil, "", errors.Join(fmt.Errorf("sqlite migrate: %w", err), store.Close())
+			return nil, "", "", false, errors.Join(fmt.Errorf("sqlite migrate: %w", err), store.Close())
 		}
-		return store, dsn, nil
+		return store, dsn, usageFiles, writeUsageFiles, nil
 	case "postgres":
 		if postgresOpener == nil {
-			return nil, "", fmt.Errorf("postgres backend not compiled (build with -tags postgres)")
+			return nil, "", "", false, fmt.Errorf("postgres backend not compiled (build with -tags postgres)")
 		}
 		store, err := postgresOpener(dsn)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", false, err
 		}
-		return store, dsn, nil
+		return store, dsn, usageFiles, writeUsageFiles, nil
 	default:
-		return nil, "", fmt.Errorf("unsupported storage backend: %s", backend)
+		return nil, "", "", false, fmt.Errorf("unsupported storage backend: %s", backend)
 	}
 }

@@ -25,6 +25,12 @@ func TestWindowsShells(t *testing.T) {
 			}
 			continue
 		}
+		if !directExecutable(path) {
+			if name == "cmd" {
+				t.Fatalf("expected a direct cmd executable, got %q", path)
+			}
+			continue
+		}
 		if first == "" {
 			first = name
 		}

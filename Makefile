@@ -6,9 +6,9 @@ VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo "de
 COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 BUILD_DATE := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 
-# Keep rarely used CLI and evaluation dispatch compact. Leave the agent,
-# renderer, tools and libraries at the compiler's normal optimization level.
-CLI_FLAGS := -gcflags=$(MODULE)/internal/cli=-l -gcflags=$(MODULE)/internal/eval=-l
+# Limit inlining in selected harness packages to meet the binary size gate.
+# Provider, parser, and storage dependencies keep default optimizations.
+CLI_FLAGS := $(foreach pkg,cli eval tui orchestrator,-gcflags=$(MODULE)/internal/$(pkg)=-l)
 LDFLAGS  := -s -w \
 	-X '$(MODULE)/internal/cli.Version=$(VERSION)' \
 	-X '$(MODULE)/internal/cli.Commit=$(COMMIT)' \
@@ -21,11 +21,13 @@ CGO_ENABLED ?= 0
 # indexer/extract/packs. Without these tags gotreesitter embeds all
 # of its ~200 grammars (about 18 MiB instead of 5 MiB); the build still works.
 GRAMMARS := bash c cpp c_sharp dart java javascript kotlin objc php python ruby rust scala swift tsx typescript
-GRAMMAR_TAGS := lsp grammar_subset $(addprefix grammar_subset_,$(GRAMMARS))
+PARSER_TAGS := grammar_subset $(addprefix grammar_subset_,$(GRAMMARS))
+GRAMMAR_TAGS := lsp $(PARSER_TAGS)
+CORE_TAGS := core $(PARSER_TAGS)
 
 SIZE_LIMIT  := 58720256
 
-.PHONY: build build-core build-full build-release grammar-tags test lint size-check size-check-core fmt vet tidy clean install install-core eval eval-edges eval-tasks-validate eval-fixture eval-live eval-runtime-test bench-index
+.PHONY: build build-core build-full build-release grammar-tags release-compiler-flags test lint size-check size-check-core fmt vet tidy clean install install-core eval eval-edges eval-tasks-validate eval-fixture eval-live eval-runtime-test bench-index
 
 build: build-full
 
@@ -35,7 +37,7 @@ build-full:
 
 build-core:
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 go build $(CLI_FLAGS) -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-core ./cmd/chronos-code
+	CGO_ENABLED=0 go build $(CLI_FLAGS) -tags "$(CORE_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-core ./cmd/chronos-code
 
 build-release:
 	@mkdir -p $(BIN_DIR)
@@ -45,6 +47,9 @@ build-release:
 
 grammar-tags:
 	@echo $(GRAMMAR_TAGS)
+
+release-compiler-flags:
+	@echo $(CLI_FLAGS)
 
 lint:
 	golangci-lint run ./...
@@ -127,5 +132,7 @@ clean:
 install:
 	CGO_ENABLED=$(CGO_ENABLED) go install -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath ./cmd/chronos-code
 
-install-core:
-	CGO_ENABLED=0 go install -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath ./cmd/chronos-code
+install-core: build-core
+	@dest="$$(go env GOBIN)"; \
+	if [ -z "$$dest" ]; then dest="$$(go env GOPATH | cut -d: -f1)/bin"; fi; \
+	mkdir -p "$$dest" && install $(BIN_DIR)/$(BINARY)-core "$$dest/$(BINARY)-core"

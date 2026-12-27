@@ -73,6 +73,7 @@ func TestLargePasteSurvivesComposerLimitWithSurroundingInstructions(t *testing.T
 type attachmentProvider struct {
 	requests chan *model.ChatRequest
 	modelID  string
+	usage    model.Usage
 }
 
 func (p *attachmentProvider) Name() string { return "openai" }
@@ -84,7 +85,7 @@ func (p *attachmentProvider) Model() string {
 }
 func (p *attachmentProvider) Chat(_ context.Context, req *model.ChatRequest) (*model.ChatResponse, error) {
 	p.requests <- req
-	return &model.ChatResponse{Role: model.RoleAssistant, Content: "done"}, nil
+	return &model.ChatResponse{Role: model.RoleAssistant, Content: "done", Usage: p.usage}, nil
 }
 func (p *attachmentProvider) StreamChat(ctx context.Context, req *model.ChatRequest) (<-chan *model.ChatResponse, error) {
 	resp, err := p.Chat(ctx, req)
