@@ -259,3 +259,33 @@ func TestDurableModelWindowCannotSilentlyResetSpentTokens(t *testing.T) {
 		t.Fatalf("durable window reset instead of stopping: ratio=%v error=%v", tracker.Ratio("delivery"), err)
 	}
 }
+
+func TestSessionAdmissionIncludesSchemasAndBoundsDefaultOutput(t *testing.T) {
+	ctx := storage.WithSession(t.Context(), "session")
+	o := &Orchestrator{}
+	h := budgetHook{orchestrator: o, tracker: budget.NewTracker(0, 0)}
+	req := &model.ChatRequest{
+		Model:          "claude-haiku-4-5",
+		Messages:       []model.Message{{Role: model.RoleUser, Content: "inspect"}},
+		Tools:          []model.ToolDefinition{{Type: "function", Function: model.FunctionDef{Name: "inspect"}}},
+		ResponseFormat: "json_schema", Metadata: map[string]any{"json_schema": map[string]any{"type": "object"}},
+	}
+	e := &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}
+	if err := newContextGuardHook(req.Model, 1).Before(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	// Haiku: reserve $2/M for cold writes and $5/M for output.
+	input := e.Metadata[guardEstimateMetadataKey].(guardEstimate).tokens
+	want := budget.Microdollars(2*input + 5*1024)
+	o.SetUSDCap(want - 1)
+	if err := h.Before(ctx, e); !errors.Is(err, budget.ErrUSDBudgetExceeded) {
+		t.Fatalf("underfunded reservation: %v", err)
+	}
+	o.SetUSDCap(want)
+	if err := h.Before(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.currentUSDBudget().Cost("session"); got.ReservedMicrodollars != want || req.MaxTokens != 1024 {
+		t.Fatalf("reserved = %+v, want %d; output cap = %d", got, want, req.MaxTokens)
+	}
+}

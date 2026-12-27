@@ -15,6 +15,23 @@ import (
 	"github.com/spawn08/chronos-code/internal/execution"
 )
 
+// Never reserve zero output for an otherwise unbounded, cost-capped request.
+const cappedOutputTokens = 1024
+
+// Recount the final messages (including attachments and tool call IDs), but
+// reuse the schema size and provider calibration from request preflight.
+func reservationInputTokens(event *hooks.Event, request *model.ChatRequest, modelID string) int {
+	counter := guardTokenCounter{tokenCounterForEvent(event, modelID)}
+	guard, _ := event.Metadata[guardBudgetMetadataKey].(map[string]any)
+	schemas, _ := guard["schema_tokens"].(int)
+	scale, _ := guard["token_scale"].(float64)
+	tokens := counter.CountTokens(request.Messages) + schemas
+	if scale > 1 {
+		return int(math.Ceil(float64(tokens) * scale))
+	}
+	return tokens
+}
+
 type deliveryUsageHook struct{}
 
 // deliveryBudgetHook holds both reservations behind one SDK hook boundary.
@@ -31,7 +48,7 @@ func (h deliveryBudgetHook) Before(ctx context.Context, event *hooks.Event) erro
 			return execution.ErrInvalidDelivery
 		}
 		if request.MaxTokens == 0 {
-			request.MaxTokens = 1024
+			request.MaxTokens = cappedOutputTokens
 		}
 	}
 	if err := h.session.Before(ctx, event); err != nil {
@@ -127,7 +144,7 @@ func (deliveryUsageHook) Before(ctx context.Context, event *hooks.Event) error {
 	if modelID == "" {
 		modelID = provider.Model()
 	}
-	input := tokenCounterForEvent(event, modelID).CountTokens(request.Messages)
+	input := reservationInputTokens(event, request, modelID)
 	if input < 0 || request.MaxTokens > math.MaxInt-input {
 		return execution.ErrInvalidDelivery
 	}
@@ -138,7 +155,7 @@ func (deliveryUsageHook) Before(ctx context.Context, event *hooks.Event) error {
 	if lease.Lease.Delivery.MaxCostMicrodollars > 0 && maximum == 0 {
 		// A capped request must reserve a finite output allowance before the
 		// provider sees it. Uncapped legacy requests retain their model default.
-		maximum = 1024
+		maximum = cappedOutputTokens
 		request.MaxTokens = maximum
 	}
 	if maximum > math.MaxInt-input {

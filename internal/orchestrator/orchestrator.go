@@ -901,8 +901,10 @@ func (h budgetHook) Before(ctx context.Context, evt *hooks.Event) error {
 		return err
 	}
 	tracker := h.orchestrator.currentUSDBudget()
-	id, err := tracker.Reserve(sessionID, modelID,
-		tokenCounterForEvent(evt, modelID).CountTokens(req.Messages), req.MaxTokens)
+	if req.MaxTokens == 0 && tracker.HasUSDCap() {
+		req.MaxTokens = cappedOutputTokens
+	}
+	id, err := tracker.Reserve(sessionID, modelID, reservationInputTokens(evt, req, modelID), req.MaxTokens)
 	if err != nil {
 		if errors.Is(err, budget.ErrUnknownModel) && !tracker.HasUSDCap() {
 			if evt.Metadata == nil {
