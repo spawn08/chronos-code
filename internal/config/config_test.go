@@ -28,6 +28,32 @@ func TestEmbeddedDefaultsStartFreshSession(t *testing.T) {
 	}
 }
 
+func TestSessionCostNoticeUSD(t *testing.T) {
+	cfg, err := loadEmbeddedDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Session.CostNoticeUSD != 25 {
+		t.Fatalf("default cost notice = %v", cfg.Session.CostNoticeUSD)
+	}
+	mergeConfig(cfg, mustConfig(t, "session: {cost_notice_usd: 1.25}"), "user")
+	mergeConfig(cfg, mustConfig(t, "session: {auto_resume: true}"), "project")
+	if cfg.Session.CostNoticeUSD != 1.25 {
+		t.Fatalf("overlaid cost notice = %v", cfg.Session.CostNoticeUSD)
+	}
+	mergeConfig(cfg, mustConfig(t, "session: {cost_notice_usd: 0}"), "cli")
+	if cfg.Session.CostNoticeUSD != 0 {
+		t.Fatal("explicit zero did not disable cost notices")
+	}
+	for _, value := range []string{"-1", ".nan", ".inf", "0.0000001", "1e20"} {
+		var invalid Config
+		err := yaml.Unmarshal([]byte("session: {cost_notice_usd: "+value+"}"), &invalid)
+		if err == nil || !strings.Contains(err.Error(), "session.cost_notice_usd") {
+			t.Errorf("cost_notice_usd %s: %v", value, err)
+		}
+	}
+}
+
 func TestEmbeddedDefaultsStartWithChronosCodePrimary(t *testing.T) {
 	cfg, err := loadEmbeddedDefaults()
 	if err != nil {

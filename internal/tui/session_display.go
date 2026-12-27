@@ -38,9 +38,42 @@ func (m *appModel) announceSession() bool {
 		return false
 	}
 	m.announcedSession = id
+	// Restored spend sets the baseline; don't replay old notices on resume.
+	m.costNoticeStep = m.costStep(m.orch.SessionCost())
 	m.appendSystem(sessionResumeHint(id))
 	if n := len(m.blockSources); n > 0 && m.blockSources[n-1] != nil {
 		m.blockSources[n-1].announcement = true
+	}
+	return true
+}
+
+func (m *appModel) costStep(cost budget.SessionCost) int64 {
+	every := m.orch.CostNoticeInterval()
+	if every <= 0 {
+		return 0
+	}
+	return int64(cost.SpentMicrodollars / every)
+}
+
+// The heartbeat covers long turns and background work. Turn completion also
+// checks for spend since the last tick. Coalesce jumps into one current total.
+func (m *appModel) showCostNotice(cost budget.SessionCost) bool {
+	step := m.costStep(cost)
+	if !m.ready || step <= m.costNoticeStep || m.announcedSession != m.orch.CurrentSessionID() {
+		return false
+	}
+	live := m.sending && len(m.activeTurnItems) > 0
+	if live && m.activeTurnItems[len(m.activeTurnItems)-1].kind == turnItemText {
+		// Wait for a turn boundary rather than splitting streamed Markdown.
+		return false
+	}
+	m.costNoticeStep = step
+	note := "Session cost: " + formatSessionCost(cost) + " so far, including subagents."
+	if live {
+		// Keep the notice visible at the live tail, outside assistant text.
+		m.activeTurnItems = append(m.activeTurnItems, turnItem{kind: turnItemReceipt, content: note})
+	} else {
+		m.appendSystem(note)
 	}
 	return true
 }

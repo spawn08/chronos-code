@@ -505,6 +505,7 @@ type appModel struct {
 	headerCacheSession string
 	headerCacheBranch  string
 	announcedSession   string
+	costNoticeStep     int64
 
 	// liveModels holds provider model lists fetched from vendor APIs (azure
 	// deployments in particular) so /model completions can offer them.
@@ -880,7 +881,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case operationalSnapshotMsg:
 		m.operational = msg.snapshot
-		if m.announceSession() {
+		if m.announceSession() || m.showCostNotice(m.orch.SessionCost()) {
 			m.refreshViewport()
 		}
 		if m.inspection != nil {
@@ -3849,6 +3850,7 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 		m.lastKnownUsage = m.lastUsage
 	}
 	cost := m.orch.SessionCost()
+	m.showCostNotice(cost)
 	turnCost := budget.SessionCost{
 		InputTokens:         cost.InputTokens - m.turnCostStart.InputTokens,
 		OutputTokens:        cost.OutputTokens - m.turnCostStart.OutputTokens,

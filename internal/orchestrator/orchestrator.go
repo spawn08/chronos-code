@@ -4003,6 +4003,14 @@ func (o *Orchestrator) SetUSDCap(cap budget.Microdollars) {
 	o.currentUSDBudget().SetUSDCap(cap)
 }
 
+// CostNoticeInterval returns the display interval, independent of any spending cap.
+func (o *Orchestrator) CostNoticeInterval() budget.Microdollars {
+	if o.cfg == nil {
+		return 0
+	}
+	return budget.Microdollars(math.Round(o.cfg.Session.CostNoticeUSD * 1_000_000))
+}
+
 // SessionCost returns model usage and USD cost for the active session.
 func (o *Orchestrator) SessionCost() budget.SessionCost {
 	sessionID := o.CurrentSessionID()

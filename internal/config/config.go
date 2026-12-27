@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -706,12 +707,27 @@ func (c MemoryConfig) SemanticMemoryEnabled() bool {
 }
 
 type SessionConfig struct {
-	UsageBackend         string `yaml:"usage_backend,omitempty"` // auto (default), database, or files
-	AutoResume           bool   `yaml:"auto_resume,omitempty"`
-	MaxHistoryTurns      int    `yaml:"max_history_turns,omitempty"`
-	MaxModelCallsPerTurn int    `yaml:"max_model_calls_per_turn,omitempty"`
-	RecallPriorSummaries *bool  `yaml:"recall_prior_summaries,omitempty"`
-	ContextReport        *bool  `yaml:"context_report,omitempty"`
+	CostNoticeUSD        float64 `yaml:"cost_notice_usd"`
+	UsageBackend         string  `yaml:"usage_backend,omitempty"` // auto (default), database, or files
+	AutoResume           bool    `yaml:"auto_resume,omitempty"`
+	MaxHistoryTurns      int     `yaml:"max_history_turns,omitempty"`
+	MaxModelCallsPerTurn int     `yaml:"max_model_calls_per_turn,omitempty"`
+	RecallPriorSummaries *bool   `yaml:"recall_prior_summaries,omitempty"`
+	ContextReport        *bool   `yaml:"context_report,omitempty"`
+}
+
+func (c *SessionConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plain SessionConfig
+	var decoded plain
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	usd := decoded.CostNoticeUSD
+	if math.IsNaN(usd) || usd*1_000_000 >= math.MaxInt64 || (usd != 0 && usd < 0.000001) {
+		return fmt.Errorf("session.cost_notice_usd must be zero or a positive amount in range for microdollars")
+	}
+	*c = SessionConfig(decoded)
+	return nil
 }
 
 // RecallPriorSummariesEnabled preserves legacy programmatic callers. The bundled
