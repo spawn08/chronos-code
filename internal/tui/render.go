@@ -146,6 +146,7 @@ func (m *appModel) handleInspectionKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 	switch msg.Code {
 	case tea.KeyEsc:
 		m.inspection = nil
+		m.reflowDocumentLayout()
 		return m, nil
 	case tea.KeyHome:
 		m.inspection.viewport.GotoTop()
@@ -392,6 +393,10 @@ func RenderMarkdownLite(s string, width int) string {
 }
 
 func renderMarkdownLite(s string, width int, wrap func(string, int) string) string {
+	return renderMarkdown(s, width, wrap, false)
+}
+
+func renderMarkdown(s string, width int, wrap func(string, int) string, wrapCode bool) string {
 	if s == "" {
 		return ""
 	}
@@ -411,7 +416,11 @@ func renderMarkdownLite(s string, width int, wrap func(string, int) string) stri
 			continue
 		}
 		if inFence {
-			out = append(out, styleCodeBlock.Render(truncateToWidth(" "+line, width)))
+			if wrapCode {
+				out = append(out, styleCodeBlock.Render(ansi.Hardwrap(line, width, true)))
+			} else {
+				out = append(out, styleCodeBlock.Render(truncateToWidth(" "+line, width)))
+			}
 			continue
 		}
 		if text, last, ok := displayMathBlock(lines, i); ok {

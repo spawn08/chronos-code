@@ -118,6 +118,7 @@ func writeSessionResumeHint(w io.Writer, id string) error {
 }
 
 func (m *appModel) resetDisplayedSession() {
+	m.diffRequestID++
 	m.documentRequest++
 	m.document = nil
 	m.selection = transcriptSelection{}

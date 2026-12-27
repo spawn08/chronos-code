@@ -16,6 +16,14 @@ import (
 
 const artifactPrefix = "harness/artifacts/"
 
+// ReadLinkedTerminalLog uses the session captured by the UI when the link was clicked.
+func (o *Orchestrator) ReadLinkedTerminalLog(ctx context.Context, sessionID, path string, limit int64) ([]byte, bool, error) {
+	if o.backgroundShells == nil {
+		return nil, false, nil
+	}
+	return o.backgroundShells.ReadLinkedLog(storage.WithSession(ctx, sessionID), path, limit)
+}
+
 func artifactPath(id string) (string, error) {
 	if len(id) == 0 || len(id) > 128 || strings.ContainsAny(id, "/\\.\x00") {
 		return "", fmt.Errorf("invalid artifact ID")

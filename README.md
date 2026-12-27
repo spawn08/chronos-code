@@ -40,7 +40,7 @@ Everything you'd normally tune in code lives in YAML: agents, skills, guardrails
 | **Native terminal** | Search the transcript with `Ctrl+F`, steer a running turn or use `!` for a local command. Windows uses PowerShell or `cmd`, without requiring `sh`. |
 | 🧩 **YAML-first** | Agents, skills, guardrails, security policy, routing, and MCP servers are declared in YAML, not Go. |
 | 🤝 **Primary agent + dynamic workers** | `chronos-code` owns the conversation and delegates with `spawn_subagent` when useful. |
-| 🕸️ **Code graph** | Go via `go/parser`, plus 17 languages through a pure-Go tree-sitter runtime, with cross-repo federation. Included in every build. |
+| 🕸️ **Code graph** | Native Go indexing and cross-repo federation. Standard and core builds add 17 packaged tree-sitter grammars; slim builds omit them. |
 | 🪜 **Tiered routing** | Graph tools (T0) first, then cheap models (T1), then frontier models (T2). Complexity paths cap tool-call counts. |
 | 🧠 **Sessions & notes** | Resumable SQLite sessions and explicit project-local YAML notes. Layered memory and prior-session summaries are opt-in. |
 | 🛡️ **Security floor** | Injection detection, secret scanning, PII filtering, and cost caps. Project policy and `--yolo` can't weaken them. |
@@ -68,7 +68,7 @@ The installers detect your OS and architecture, download the matching archive, c
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `VERSION` | Release tag to install, e.g. `v0.7.0` | latest |
+| `VERSION` | Release tag to install | latest |
 | `INSTALL_DIR` | Install location | `~/.local/bin` |
 
 On Windows, use `$env:VERSION` / `$env:INSTALL_DIR`. If the script warns that the install directory isn't on `PATH`, add it.
@@ -268,7 +268,7 @@ mcp:
   discovery_enabled: false
 ```
 
-Restart after changing these. `memory.enabled: false` disables agent note storage and recall, not session history. The embedded security floor stays on regardless. If you need to reverse a `.mcp.json` change, restore it from the atomic-write backup in the same directory. See the [rollback guide](https://spawn08.github.io/chronos-code/).
+Restart after changing these. `memory.enabled: false` disables agent note storage and recall, not session history. The embedded security floor stays on regardless. If you need to reverse a `.mcp.json` change, restore it from the atomic-write backup in the same directory. See the [rollback guide](docs/docs/rollback.md).
 
 </details>
 
@@ -276,7 +276,8 @@ Restart after changing these. `memory.enabled: false` disables agent note storag
 
 | Capability | Status |
 |---|---|
-| Code graph (Go + 17 tree-sitter languages), SQLite sessions, deterministic YAML memory | ✅ Default |
+| Go code graph, SQLite sessions, deterministic YAML memory | ✅ Default |
+| Packaged tree-sitter grammars | ✅ Standard and core builds · omitted in slim builds |
 | Verification | ✅ `report` by default · `enforce` opt-in |
 | Learning suggestions | 🔧 Opt-in, human review required (`auto_distill: false`) |
 | Web search | 🔧 [Opt-in](docs/docs/web-search.md): Brave, OpenAI Responses, Azure OpenAI Responses, or Anthropic |
@@ -287,7 +288,7 @@ Restart after changing these. `memory.enabled: false` disables agent note storag
 
 ## Interactive TUI
 
-Start with the [terminal workflow](docs/docs/using-chronos-code.md). Click a workspace path to inspect it beside the conversation or an HTTP(S) address to open your browser. Drag to select text instead.
+Start with the [terminal workflow](docs/docs/using-chronos-code.md). Click a workspace path to preview it or an HTTP(S) address to open your browser. File previews and `/diff` dock beside the chat at 90 columns or wider; on narrower terminals they temporarily replace the transcript, leaving the composer accessible.
 
 | Command | Effect |
 |---|---|
@@ -296,7 +297,8 @@ Start with the [terminal workflow](docs/docs/using-chronos-code.md). Click a wor
 | `/model` | Pick a model (Tab to autocomplete) |
 | `/think` | Toggle native thinking |
 | `/context` | Context sources, counts, budgets, and omission reasons (never memory bodies or secrets) |
-| `/preview <file:line>` | Jump to a source line. Press `Esc` to close the preview. |
+| `/preview <file[:line]>` | Preview Markdown, HTML, or plain text. Add `:line` to open the source at that line. |
+| `/diff` | Browse changed files; click a file to review its patch. `Alt+←` returns to the list. |
 | `/subagent [--fork] <role> <task>` | Run a configured specialist; optionally share recent chat excerpts |
 | `/bg <command>` · `/jobs` | Start a workspace command in the background or list active jobs |
 | `/jobs output <id>` · `/jobs stop <id>` | Read output or request cancellation |
@@ -306,7 +308,7 @@ Start with the [terminal workflow](docs/docs/using-chronos-code.md). Click a wor
 | `/resume` | Continue the latest session (`--resume <id>` from the CLI) |
 | `/session` · `/session list` | Show the full session ID and resume command, or browse saved sessions |
 | `/compact` | Summarize history |
-| `/rewind` | Undo the last `file_write` |
+| `/rewind` | Restore the last checkpointed file write, not a whole turn |
 | `/plan on` · `/plan off` | Plan read-only; approve the plan (`y`, or `a` to auto-accept edits) and implementation starts automatically. `--plan-mode` starts in plan mode; headless runs auto-approve |
 | `/learn` | Review pending learning suggestions |
 | `/copy` · `Ctrl+Y` · `Ctrl+Shift+C` | Copy the last reply (`/copy visible`, `/copy all`, `/copy code [n]`) |

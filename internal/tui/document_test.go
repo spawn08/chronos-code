@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,7 +10,66 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/spawn08/chronos-code/internal/config"
+	"github.com/spawn08/chronos/storage"
 )
+
+func TestWorkspaceDocumentClickOpensTerminalLog(t *testing.T) {
+	t.Setenv("CHRONOS_CODE_DATA_HOME", t.TempDir())
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 96, Height: 24})
+	paths, err := config.ResolveProjectPaths(m.workspaceRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeLog := func(session, contents string) string {
+		t.Helper()
+		owner := fmt.Sprintf("%x", sha256.Sum256([]byte(storage.TenantFromContext(m.ctx)+"\x00"+session)))
+		dir := filepath.Join(paths.Dir, "terminals", owner)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "sh-QLRCTJZYJ7BZQQWZHOD67KST2Y.log")
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(path)
+	}
+	target := makeLog(m.orch.CurrentSessionID(), "\ufeffterminal \x1b[31mlog output\x1b[0m\r\n")
+	m.sending = true
+	m.appendTurnText("[Full working-tree diff](<" + target + ">) — compared with HEAD.")
+	m.finalizeTurn(nil)
+	clicked := false
+	for i, row := range strings.Split(ansi.Strip(m.transcriptView()), "\n") {
+		if j := strings.Index(row, "‹"); j >= 0 {
+			mouse := tea.Mouse{X: ansi.StringWidth(row[:j]) + 2, Y: i, Button: tea.MouseLeft}
+			m.Update(tea.MouseClickMsg(mouse))
+			_, cmd := m.Update(tea.MouseReleaseMsg(mouse))
+			if cmd == nil {
+				t.Fatal("wrapped terminal link did not resolve")
+			}
+			m.Update(cmd())
+			clicked = true
+			break
+		}
+	}
+	if !clicked || m.document == nil || !strings.Contains(ansi.Strip(m.View().Content), "terminal log output") {
+		t.Fatalf("log did not render in the preview: %s", m.statusMsg)
+	}
+	other := makeLog("other-session", "private output")
+	result := m.requestDocument(other)().(documentLoadedMsg)
+	if result.err == nil || result.text != "" {
+		t.Fatal("preview disclosed a different session's log")
+	}
+	outside := filepath.Join(t.TempDir(), filepath.Base(target))
+	if err := os.WriteFile(outside, []byte("outside workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result = m.requestDocument(outside)().(documentLoadedMsg)
+	if result.err == nil || result.text != "" {
+		t.Fatal("preview allowed a non-managed log outside the workspace")
+	}
+}
 
 func TestWorkspaceDocumentClickOpensRenderedPane(t *testing.T) {
 	m := newTestAppModel(t)
@@ -46,7 +107,7 @@ func TestWorkspaceDocumentClickOpensRenderedPane(t *testing.T) {
 	}
 	m.Update(cmd())
 	screen := ansi.Strip(m.View().Content)
-	if m.document == nil || m.viewport.Width() >= m.width || !strings.Contains(screen, "│Setup guide") || !strings.Contains(screen, "│First step") || strings.Contains(screen, "# Setup guide") || !strings.Contains(screen, "Setup notes") {
+	if m.document == nil || m.viewport.Width() >= m.width || !strings.Contains(screen, "│ Setup guide") || !strings.Contains(screen, "│ First step") || strings.Contains(screen, "# Setup guide") || !strings.Contains(screen, "Setup notes") {
 		t.Fatalf("expected transcript beside rendered markdown: %q", screen)
 	}
 	for _, line := range strings.Split(screen, "\n") {
@@ -191,14 +252,11 @@ func TestPreviewFollowsRelativeMarkdownLink(t *testing.T) {
 			}
 		}
 		m.Update(m.requestDocument("docs/readme.md")())
-		x := ansi.StringWidth(strings.Split(ansi.Strip(m.document.rows[0]), "src.go")[0])
-		if width >= 90 {
-			x += m.transcriptWidth() + 1
-		}
+		x := m.documentStartCol() + ansi.StringWidth(strings.Split(ansi.Strip(m.document.viewport.rows[0]), "src.go")[0])
 		m.Update(tea.MouseClickMsg{X: x, Y: 1, Button: tea.MouseLeft})
 		_, cmd := m.Update(tea.MouseReleaseMsg{X: x, Y: 1, Button: tea.MouseLeft})
 		if cmd == nil {
-			t.Fatalf("no pane link: %q", m.document.rows)
+			t.Fatalf("no pane link: %q", m.document.viewport.rows)
 		}
 		m.Update(cmd())
 		if m.document.path != "src.go" || m.document.line != 2 {

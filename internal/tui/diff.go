@@ -12,9 +12,9 @@ import (
 )
 
 type diffSnapshotMsg struct {
-	id      uint64
-	content string
-	err     error
+	id    uint64
+	patch *workspacePatch
+	err   error
 }
 
 type diffOutput struct {
@@ -91,14 +91,33 @@ func workspaceDiff(ctx context.Context, dir string) (string, error) {
 	if out.truncated {
 		content = limitInspection(content) + "\n[diff snapshot truncated; use git diff for the remainder]"
 	}
-	return "Read-only workspace snapshot (includes existing staged, unstaged, and untracked changes).\n\n" + content, nil
+	return diffSnapshotIntro + content, nil
+}
+
+// Match only standalone requests for the workspace view. Prompts that add
+// a scope or ask for analysis should still go to the agent.
+func isWorkspaceDiffRequest(line string) bool {
+	if strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	phrase := strings.TrimRight(strings.TrimSpace(line), ".?!")
+	switch strings.ToLower(strings.Join(strings.Fields(phrase), " ")) {
+	case "show diff", "show the diff", "show me the diff", "show workspace diff", "show the workspace diff":
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *appModel) openWorkspaceDiff() tea.Cmd {
+	m.documentRequest++
 	m.diffRequestID++
 	id, ctx, dir := m.diffRequestID, m.ctx, m.workspaceRoot()
 	return func() tea.Msg {
 		content, err := workspaceDiff(ctx, dir)
-		return diffSnapshotMsg{id: id, content: content, err: err}
+		if err != nil {
+			return diffSnapshotMsg{id: id, err: err}
+		}
+		return diffSnapshotMsg{id: id, patch: parseWorkspacePatch(content)}
 	}
 }
