@@ -21,13 +21,30 @@ type Note struct {
 	Markdown string `json:"markdown"`
 }
 
-const MaxNoteBytes = 1536
+const (
+	MaxNoteBytes = 1536
+	MaxNoteLines = 40
+)
+
+// Lines counts a final newline as a terminator, not an extra line.
+func (n Note) Lines() int {
+	if n.Markdown == "" {
+		return 0
+	}
+	return 1 + strings.Count(strings.TrimSuffix(n.Markdown, "\n"), "\n")
+}
+
+// NearFull flags notes using more than three quarters of either allowance.
+func (n Note) NearFull() bool {
+	return len(n.Markdown) > MaxNoteBytes*3/4 || n.Lines() > MaxNoteLines*3/4
+}
 
 // Fail closed on obvious credential material, even in example snippets. The
 // runtime also applies the agent's configured output guardrails.
 var noteSecret = regexp.MustCompile(`(?i)-----BEGIN .*PRIVATE KEY|AKIA[A-Z0-9]{16}|(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{12,}|bearer\s+\S+|(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*\S|://[^/\s]+:[^/\s]+@`)
 
-func validateNote(text string) error {
+func (n Note) validate() error {
+	text := n.Markdown
 	if err := layerText("markdown", text, MaxNoteBytes, false); err != nil {
 		return err
 	}
@@ -36,8 +53,8 @@ func validateNote(text string) error {
 			return fmt.Errorf("memory: unsafe control character")
 		}
 	}
-	if strings.Count(strings.TrimSuffix(text, "\n"), "\n") >= 40 || noteSecret.MatchString(text) {
-		return fmt.Errorf("memory: keep notes to 40 lines without secrets")
+	if n.Lines() > MaxNoteLines || noteSecret.MatchString(text) {
+		return fmt.Errorf("memory: keep notes to %d lines without secrets", MaxNoteLines)
 	}
 	return nil
 }
@@ -69,7 +86,7 @@ func (s *LayerStore) ReadNote(ctx context.Context, o LayerOptions, scope Scope, 
 	if err != nil {
 		return Note{}, fmt.Errorf("memory: read note: %w", err)
 	}
-	if err := validateNote(n.Markdown); err != nil {
+	if err := n.validate(); err != nil {
 		return Note{}, err
 	}
 	return n, nil
@@ -89,7 +106,7 @@ func (s *LayerStore) WriteNote(ctx context.Context, o LayerOptions, n Note) erro
 	if err := layerText("session_id", o.SessionID, maxLayerMetadataBytes, true); err != nil {
 		return err
 	}
-	if err := validateNote(n.Markdown); err != nil {
+	if err := n.validate(); err != nil {
 		return err
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO memory_notes(tenant_id, scope, scope_id, revision, markdown, session_id)

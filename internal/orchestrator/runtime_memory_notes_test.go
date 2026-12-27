@@ -286,3 +286,71 @@ func TestManagedNotesLeanBudgetPreservesWholeDocuments(t *testing.T) {
 		t.Fatalf("bad memory report: %+v", report)
 	}
 }
+
+func TestManagedNotesTidyVisibleScopesOnly(t *testing.T) {
+	o := newLayerTestOrchestrator(t, managedTestConfig(t))
+	a, r, ctx := o.ActiveAgent(), o.runtimeMemory, noteTestSession(t)
+	for _, n := range []memory.Note{
+		{Scope: memory.ScopeUser, Markdown: strings.Repeat("界", 400)},
+		{Scope: memory.ScopeProject, Markdown: strings.Repeat("- x\n", 31)},
+	} {
+		if err := r.store.WriteNote(ctx, r.optionsFor(ctx, a.UserID), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pin := func(ctx context.Context) string {
+		t.Helper()
+		pins := r.notePins(ctx, a, nil)
+		if len(pins) != 1 || !pins[0].TurnScoped || len(pins[0].Content) > r.options.Budget.MaxBytes {
+			t.Fatalf("bad note pin: %+v", pins)
+		}
+		return pins[0].Content
+	}
+	both := pin(ctx)
+	if strings.Count(both, "Near full:") != 1 || !strings.Contains(both, "user (1200/1536 bytes, 1/40 lines), project (124/1536 bytes, 31/40 lines)") || !strings.Contains(both, "After the task, before replying, tidy with memory_write") {
+		t.Fatalf("expected a single scoped reminder: %s", both)
+	}
+	if readOnly := pin(tool.WithEffectGrant(ctx, tool.EffectRead)); strings.Contains(readOnly, "Near full:") || strings.Contains(readOnly, "memory_write") {
+		t.Fatal("maintenance prompted in a read-only turn")
+	}
+	// A narrower outer context must not retain advice to edit a hidden scope.
+	if lean := fitNotePin(ctx, both, 1200); !strings.Contains(lean, "Near full: project (") || strings.Contains(lean, "user (") {
+		t.Fatalf("unexpected reminder after refitting: %s", lean)
+	}
+	r.options.Budget.MaxRecords = 1
+	one := pin(ctx)
+	if !strings.Contains(one, "Near full: user (") || strings.Contains(one, "project (") {
+		t.Fatal("reminded about an omitted record")
+	}
+	body, _, _ := strings.Cut(one, "\nNear full:")
+	r.options.Budget.MaxBytes = len(body)
+	if pin(ctx) != body {
+		t.Fatal("reminder displaced a note or was clipped")
+	}
+}
+
+func TestManagedNotesTidyIsAdvisory(t *testing.T) {
+	o := newLayerTestOrchestrator(t, managedTestConfig(t))
+	a, r, ctx := o.ActiveAgent(), o.runtimeMemory, noteTestSession(t)
+	p := a.Model.(*executionTestProvider)
+	long := strings.Repeat("- Keep this fact\n", 31)
+	for i, text := range []string{long, "- Keep this fact"} {
+		if err := r.store.WriteNote(ctx, r.optionsFor(ctx, a.UserID), memory.Note{Scope: memory.ScopeProject, Revision: int64(i), Markdown: text}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Execute(t.Context(), ExecutionRequest{Message: "Hi", SessionID: "tidy"}); err != nil {
+			t.Fatal(err)
+		}
+		req := p.request(i)
+		if len(p.requests) != i+1 || strings.Contains(strings.Join(systemContents(req), "\n"), "Near full:") {
+			t.Fatal("maintenance changed the system prompt or called the model again")
+		}
+		if strings.Contains(strings.Join(messageContents(req.Messages), "\n"), "Near full: project (") != (i == 0) {
+			t.Fatal("reminder didn't track the current revision")
+		}
+		n, err := r.readNote(ctx, a, memory.ScopeProject, 0)
+		if err != nil || n.Revision != int64(i+1) || n.Markdown != text {
+			t.Fatalf("automatic mutation: %+v, %v", n, err)
+		}
+	}
+}
