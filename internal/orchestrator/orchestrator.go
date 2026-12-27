@@ -3879,6 +3879,22 @@ func (o *Orchestrator) RunSubagent(ctx context.Context, args map[string]any) (st
 	if !ok {
 		return "", fmt.Errorf("spawn_subagent returned %T, want result object", result)
 	}
+	// Yielding is a successful dispatch, not a signal to launch a second run.
+	if id, _ := resultMap["tool_run_id"].(string); id != "" && resultMap["tool"] == harness.SpawnToolName {
+		switch resultMap["status"] {
+		case "running":
+			return fmt.Sprintf("Running in background: %s. Check /jobs output %s for the report.", id, id), nil
+		case "completed":
+			if resultMap["error"] != nil {
+				return "", fmt.Errorf("subagent run %s failed: %v", id, resultMap["error"])
+			}
+			if nested, ok := resultMap["result"].(map[string]any); ok {
+				resultMap = nested
+			}
+		default:
+			return "", fmt.Errorf("subagent run %s: %v; inspect the original run before retrying", id, resultMap["status"])
+		}
+	}
 	text, ok := resultMap["result"].(string)
 	if !ok {
 		return "", fmt.Errorf("spawn_subagent result is not text")

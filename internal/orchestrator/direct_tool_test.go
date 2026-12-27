@@ -227,3 +227,30 @@ func TestDirectSubagentUsesToolHooksAndInheritsWorkerContext(t *testing.T) {
 		t.Fatal("spawn hook did not receive worker task identity")
 	}
 }
+
+func TestRunSubagentYieldsRecoverableReceipt(t *testing.T) {
+	s, _, ctx := runtimeSupervisor(t, 1)
+	a := pipelineAgent(t)
+	release := make(chan struct{})
+	a.Tools.Register(&tool.Definition{Name: "spawn_subagent", Permission: tool.PermAllow, Effects: []tool.Effect{tool.EffectRead}, Handler: func(ctx context.Context, _ map[string]any) (any, error) {
+		select {
+		case <-release:
+			return "finished", nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}})
+	o := &Orchestrator{agents: map[string]*agent.Agent{"coder": a}, active: "coder", sessions: map[string]string{"coder": storage.SessionFromContext(ctx)}}
+	o.toolSupervisor = s
+	o.installToolSupervision(a)
+	report, err := o.RunSubagent(ctx, map[string]any{"agent": "reviewer", "task": "check"})
+	close(release)
+	if err != nil || !strings.Contains(report, "/jobs output run-") {
+		t.Fatalf("%s %v", report, err)
+	}
+	id := strings.Fields(report)[3]
+	out, err := s.await(ctx, strings.TrimSuffix(id, "."), time.Second, false)
+	if err != nil || out.(map[string]any)["result"] != "finished" {
+		t.Fatalf("report lost: %v %v", out, err)
+	}
+}

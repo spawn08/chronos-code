@@ -13,9 +13,10 @@ import (
 	"github.com/spawn08/chronos-code/internal/security"
 )
 
+var toolJobID = regexp.MustCompile(`^run-[A-Za-z0-9]+$`)
 var shellJobID = regexp.MustCompile(`^sh-[A-Za-z0-9]+$`)
 
-const jobsUsage = "/jobs · /jobs output <shell_id> · /jobs stop <shell_id>"
+const jobsUsage = "/jobs · /jobs output <id> · /jobs stop <id>"
 
 type jobsSnapshotMsg struct {
 	pending *inspectionOverlay
@@ -30,6 +31,13 @@ func (m *appModel) openJobs(arg string) tea.Cmd {
 	args := map[string]any{}
 	switch {
 	case arg == "" || arg == "list":
+	case len(fields) == 2 && (fields[0] == "output" || fields[0] == "stop") && toolJobID.MatchString(fields[1]):
+		name = "await_tool"
+		if fields[0] == "stop" {
+			name = "cancel_tool"
+		}
+		args["tool_run_id"] = fields[1]
+		args["timeout_ms"] = 0
 	case shellJobID.MatchString(arg):
 		args["shell_id"] = arg
 	case len(fields) == 2 && (fields[0] == "output" || fields[0] == "stop") && shellJobID.MatchString(fields[1]):
@@ -55,6 +63,9 @@ func (m *appModel) openJobs(arg string) tea.Cmd {
 	}
 	return func() tea.Msg {
 		result, err := orch.ExecuteTool(ctx, name, args)
+		if id, ok := args["tool_run_id"].(string); ok {
+			return jobsSnapshotMsg{pending, renderToolJob(id, result, err)}
+		}
 		if list && orch != nil {
 			for _, line := range orch.RunningTools(ctx) {
 				agents += jobLabel(line) + "\n"
@@ -125,4 +136,28 @@ func jobOutput(values map[string]any) string {
 		return "(no output)"
 	}
 	return output
+}
+
+// Show only the result, never the saved invocation arguments or internal IDs.
+func renderToolJob(id string, result any, err error) string {
+	if err != nil {
+		return jobLabel(err.Error())
+	}
+	receipt, ok := result.(map[string]any)
+	if !ok || receipt["tool_run_id"] != id {
+		return "No matching run receipt."
+	}
+	text := fmt.Sprintf("%s · %v · %v", id, receipt["tool"], receipt["status"])
+	if failure, ok := receipt["error"].(string); ok {
+		text += " · " + failure
+	}
+	text = jobLabel(text)
+	report := receipt["result"]
+	if nested, ok := report.(map[string]any); ok && receipt["tool"] == "spawn_subagent" {
+		report = nested["result"]
+	}
+	if report != nil {
+		text += "\n" + jobOutput(map[string]any{"output": inspectionValue(report)})
+	}
+	return text
 }

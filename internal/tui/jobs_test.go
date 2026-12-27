@@ -79,7 +79,7 @@ func TestJobsDuringTurn(t *testing.T) {
 func TestJobsValidatesIDsAndBoundsOutput(t *testing.T) {
 	m := newTestAppModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
-	for _, arg := range []string{"stop", "stop 123", "stop run-foo", "stop sh-x;rm", "stop sh-x extra", "output ../x"} {
+	for _, arg := range []string{"stop", "stop 123", "stop run-../foo", "stop sh-x;rm", "stop sh-x extra", "output ../x"} {
 		if cmd := m.openJobs(arg); cmd != nil || !strings.Contains(m.inspection.content, "Usage:") {
 			t.Fatalf("accepted %q", arg)
 		}
@@ -132,5 +132,22 @@ func TestJobsStopSessionShell(t *testing.T) {
 	m.Update(m.openJobs("")())
 	if !strings.Contains(m.inspection.content, "No background shells") {
 		t.Fatalf("shell still listed: %s", m.inspection.content)
+	}
+}
+
+func TestJobsCollectSpecialistRun(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	for _, tt := range []struct{ op, tool string }{{"output", "await_tool"}, {"stop", "cancel_tool"}} {
+		m.orch.ActiveAgent().Tools.Register(&tool.Definition{Name: tt.tool, Permission: tool.PermAllow, Effects: []tool.Effect{tool.EffectRead}, Handler: func(_ context.Context, args map[string]any) (any, error) {
+			if args["tool_run_id"] != "run-123" || args["timeout_ms"] != 0 {
+				t.Fatalf("%v", args)
+			}
+			return map[string]any{"tool_run_id": "run-123", "tool": "spawn_subagent", "status": "completed", "arguments": "secret", "result": map[string]any{"result": "found bug"}}, nil
+		}})
+		m.Update(m.openJobs(tt.op + " run-123")())
+		if got := m.inspection.content; !strings.Contains(got, "found bug") || strings.Contains(got, "secret") {
+			t.Fatal(got)
+		}
 	}
 }

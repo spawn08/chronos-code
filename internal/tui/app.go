@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1632,8 +1633,12 @@ func (m *appModel) parseSkillInvocation(line string) (name, task string, ok bool
 
 func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	arg := strings.TrimSpace(strings.TrimPrefix(line, "/subagent"))
+	fork := arg == "--fork" || strings.HasPrefix(arg, "--fork ")
+	if fork {
+		arg = strings.TrimSpace(strings.TrimPrefix(arg, "--fork"))
+	}
 	if arg == "" {
-		m.appendError(fmt.Errorf("usage: /subagent <name> <task> or /subagent {JSON}"))
+		m.appendError(fmt.Errorf("usage: /subagent [--fork] <name> <task> or /subagent {JSON}"))
 		m.refreshViewport()
 		return m, nil
 	}
@@ -1652,7 +1657,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	} else {
 		parts := strings.SplitN(arg, " ", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
-			m.appendError(fmt.Errorf("usage: /subagent <name> <task>"))
+			m.appendError(fmt.Errorf("usage: /subagent [--fork] <name> <task>"))
 			m.refreshViewport()
 			return m, nil
 		}
@@ -1666,6 +1671,11 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	runArgs := args
+	if fork {
+		runArgs = maps.Clone(args)
+		runArgs["task"] = forkTask(args["task"].(string), m.blockSources)
+	}
 	m.history.Add(line)
 	m.followOutput = true
 	m.appendUserTurn(line)
@@ -1702,7 +1712,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	}
 	m.refreshViewport()
 	return m, tea.Batch(func() tea.Msg {
-		result, err := m.orch.RunSubagent(turnCtx, args)
+		result, err := m.orch.RunSubagent(turnCtx, runArgs)
 		return subagentDoneMsg{turnID: turnID, name: name, result: result, err: err}
 	}, m.startSpinner(), activityCmd)
 }
