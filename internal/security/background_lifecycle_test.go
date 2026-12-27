@@ -1,6 +1,7 @@
 package security
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -56,5 +57,41 @@ func TestExplicitBackgroundShellLifecycle(t *testing.T) {
 	}
 	if jobs := shells.Snapshots(ctx); len(jobs) != 0 {
 		t.Fatalf("kill did not collect job: %v", jobs)
+	}
+}
+
+func TestShellPreviewPreservesUncollectedOutput(t *testing.T) {
+	ctx := storage.WithTenant(storage.WithSession(t.Context(), "owner"), "tenant")
+	shells := NewBackgroundShells(t.TempDir())
+	sh := &backgroundShell{id: "sh-test", session: "owner", tenant: "tenant", output: &shellOutput{}, done: make(chan struct{})}
+	shells.shells[sh.id] = sh
+	sh.output.Write([]byte(strings.Repeat("x", shellBufferLimit+1)))
+	sh.readCount = shellBufferLimit + 1
+	sh.output.Write([]byte("unread"))
+	close(sh.done)
+	list := NewListShellsTool(shells)
+	args := map[string]any{"shell_id": sh.id}
+	for _, other := range []context.Context{storage.WithSession(ctx, "other"), storage.WithTenant(ctx, "other")} {
+		if _, err := list.Handler(other, args); err == nil {
+			t.Fatal("preview disclosed another owner's output")
+		}
+	}
+	for range 2 {
+		raw, err := list.Handler(ctx, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := raw.(map[string]any)
+		output := result["output"].(string)
+		if len(output) != shellOutputTail || !strings.HasSuffix(output, "unread") || result["output_truncated"] != true || !result["jobs"].([]ShellSnapshot)[0].Exited {
+			t.Fatalf("bad preview: length=%d, truncated=%v", len(output), result["output_truncated"])
+		}
+	}
+	if _, err := NewKillShellTool(shells).Handler(ctx, args); err == nil {
+		t.Fatal("stopped a completed job")
+	}
+	result, err := NewAwaitShellTool(shells).Handler(ctx, args)
+	if err != nil || result.(map[string]any)["output"] != "unread" {
+		t.Fatalf("await after preview: %v, %v", result, err)
 	}
 }
