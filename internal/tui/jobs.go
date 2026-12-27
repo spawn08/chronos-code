@@ -16,7 +16,7 @@ import (
 var toolJobID = regexp.MustCompile(`^run-[A-Za-z0-9]+$`)
 var shellJobID = regexp.MustCompile(`^sh-[A-Za-z0-9]+$`)
 
-const jobsUsage = "/jobs · /jobs output <id> · /jobs stop <id>"
+const jobsUsage = "/jobs · /jobs output <id> · /jobs stop <id> · /jobs send <run-id> <message>"
 
 type jobsSnapshotMsg struct {
 	pending *inspectionOverlay
@@ -38,6 +38,10 @@ func (m *appModel) openJobs(arg string) tea.Cmd {
 		}
 		args["tool_run_id"] = fields[1]
 		args["timeout_ms"] = 0
+	case len(fields) >= 3 && fields[0] == "send" && toolJobID.MatchString(fields[1]):
+		_, message, _ := strings.Cut(arg, fields[1])
+		name = "message_tool"
+		args["tool_run_id"], args["message"] = fields[1], strings.TrimSpace(message)
 	case shellJobID.MatchString(arg):
 		args["shell_id"] = arg
 	case len(fields) == 2 && (fields[0] == "output" || fields[0] == "stop") && shellJobID.MatchString(fields[1]):
@@ -146,6 +150,9 @@ func renderToolJob(id string, result any, err error) string {
 	receipt, ok := result.(map[string]any)
 	if !ok || receipt["tool_run_id"] != id {
 		return "No matching run receipt."
+	}
+	if receipt["status"] == "message_queued" {
+		return id + " · message queued for the next tool boundary"
 	}
 	text := fmt.Sprintf("%s · %v · %v", id, receipt["tool"], receipt["status"])
 	if failure, ok := receipt["error"].(string); ok {

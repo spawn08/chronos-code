@@ -151,3 +151,18 @@ func TestJobsCollectSpecialistRun(t *testing.T) {
 		}
 	}
 }
+
+func TestJobsSend(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m.orch.ActiveAgent().Tools.Register(&tool.Definition{Name: "message_tool", Permission: tool.PermAllow, Effects: []tool.Effect{tool.EffectRead}, Handler: func(_ context.Context, args map[string]any) (any, error) {
+		if args["tool_run_id"] != "run-123" || args["message"] != "check  spaces" {
+			t.Fatalf("%v", args)
+		}
+		return map[string]any{"tool_run_id": "run-123", "status": "message_queued"}, nil
+	}})
+	m.Update(m.openJobs("send run-123 check  spaces")())
+	if got := m.inspection.content; !strings.Contains(got, "queued") {
+		t.Fatal(got)
+	}
+}

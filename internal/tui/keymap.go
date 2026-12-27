@@ -88,6 +88,7 @@ Commands:
   /diff              Inspect current workspace diff (tracked and untracked)
   /jobs              List session shells and active subagents, even while busy
   /jobs output <id>  Preview shell output or collect a background report
+  /jobs send <id> <message>  Queue guidance for a running specialist
   /jobs stop <id>    Request cancellation by full shell or run ID
   /status            Show immutable operational state and VCS changes
   /task retry|resume Continue an eligible stopped task without replaying its request
