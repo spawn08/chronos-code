@@ -23,7 +23,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
@@ -637,9 +636,11 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.selection = transcriptSelection{}
+		if m.document != nil {
+			m.document.pressed = nil
+		}
 		widthChanged := m.width != msg.Width
 		m.width, m.height = msg.Width, msg.Height
-		contentWidth := m.transcriptWidth()
 		if widthChanged {
 			m.invalidateRenderCache()
 		}
@@ -649,10 +650,8 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		firstWindow := !m.ready
 		if !m.ready {
 			m.viewport = transcriptViewport{}
-			m.viewport.SetWidth(contentWidth)
+			m.viewport.SetWidth(m.transcriptWidth())
 			m.ready = true
-		} else {
-			m.viewport.SetWidth(contentWidth)
 		}
 		if firstWindow && m.announcedSession == "" {
 			m.restoreSessionHistory()
@@ -674,7 +673,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.path == "" { // browser launch
 			return m, nil
 		}
-		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line, viewport: viewport.New()}
+		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line}
 		m.selection = transcriptSelection{}
 		m.reflowDocumentLayout()
 		return m, nil
@@ -707,8 +706,11 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if mouse.Button != tea.MouseLeft {
 			return m, nil
 		}
-		if target := m.releasePaneLink(mouse.Y, mouse.X); target != "" {
-			return m, m.requestDocument(target)
+		if target, handled := m.releasePaneClick(mouse.Y, mouse.X); handled {
+			if target != "" {
+				return m, m.requestDocument(target)
+			}
+			return m, nil
 		}
 		if target := m.clickedDocument(mouse.Y, mouse.X); target != "" {
 			m.releaseTranscript()
@@ -722,9 +724,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if mouse := msg.Mouse(); m.documentPointer(mouse.Y, mouse.X) {
-			var cmd tea.Cmd
-			m.document.viewport, cmd = m.document.viewport.Update(msg)
-			return m, cmd
+			m.document.pressed = nil
+			m.document.viewport.scrollWheel(msg)
+			return m, nil
 		}
 		if m.inspection != nil && m.approval == nil {
 			var cmd tea.Cmd
@@ -894,10 +896,12 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			m.openInspection("Workspace diff · read-only", msg.err.Error())
-		} else {
-			m.openInspection("Workspace diff · read-only", msg.content)
+			m.statusMsg = cleanDocumentText(msg.err.Error())
+			return m, nil
 		}
+		m.document = &documentPane{path: "Workspace diff", patch: msg.patch}
+		m.selection = transcriptSelection{}
+		m.reflowDocumentLayout()
 		return m, nil
 
 	case operationalSnapshotMsg:
@@ -1094,12 +1098,28 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.closeDocument()
 			return m, nil
-		case "alt+up":
-			m.document.viewport.ScrollUp(3)
+		case "alt+z":
+			m.toggleDocumentSize()
 			return m, nil
-		case "alt+down":
-			m.document.viewport.ScrollDown(3)
+		case "alt+up", "alt+down":
+			p := m.document
+			direction := 1
+			if msg.Code == tea.KeyUp {
+				direction = -1
+			}
+			if p.patch != nil && !p.showPatch {
+				p.showDiffFile(p.fileIndex+direction, false)
+			} else {
+				p.viewport.SetYOffset(p.viewport.YOffset() + 3*direction)
+			}
 			return m, nil
+		case "alt+left", "alt+right":
+			if p := m.document; p.patch != nil {
+				if open := msg.Code == tea.KeyRight; p.showPatch != open {
+					p.showDiffFile(p.fileIndex, open)
+				}
+				return m, nil
+			}
 		}
 	}
 	if matchesShortcut(msg, keys.Find) {
@@ -1409,7 +1429,7 @@ func (m *appModel) resizeViewport() {
 			}
 			m.viewportViewValid = false
 		}
-		m.resizeDocument()
+		m.reflowDocumentLayout()
 	}
 }
 
@@ -1531,6 +1551,10 @@ func (m *appModel) updateSearchResults() {
 }
 
 func (m *appModel) handleSubmit(line string) (tea.Model, tea.Cmd) {
+	if isWorkspaceDiffRequest(line) {
+		m.history.Add(line)
+		return m, m.openWorkspaceDiff()
+	}
 	displayLine := line
 	explicitSkill := ""
 	switch {

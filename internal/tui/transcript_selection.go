@@ -107,7 +107,7 @@ func (m *appModel) selectionViewport() (selectionView, int) {
 	if m.inspection != nil {
 		return &m.inspection.viewport, 1
 	}
-	if (m.documentVisible() && m.width < 90) || m.startView() != "" {
+	if (m.documentVisible() && !m.documentDocked()) || m.startView() != "" {
 		return nil, 0
 	}
 	return &m.viewport, 0

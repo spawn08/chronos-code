@@ -12,6 +12,62 @@ import (
 	"github.com/spawn08/chronos/storage"
 )
 
+// ReadLinkedLog reads a bounded preview only if the absolute link points to a
+// managed shell log owned by the current tenant and session. matched is also
+// true for rejected links under the terminal store, so callers must not fall back.
+func (b *BackgroundShells) ReadLinkedLog(ctx context.Context, target string, limit int64) (data []byte, matched bool, err error) {
+	if !filepath.IsAbs(target) {
+		return nil, false, nil
+	}
+	rel, err := filepath.Rel(b.dir, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, false, nil
+	}
+	owner := fmt.Sprintf("%x", sha256.Sum256([]byte(storage.TenantFromContext(ctx)+"\x00"+storage.SessionFromContext(ctx))))
+	name := filepath.Base(rel)
+	id := strings.TrimSuffix(name, ".log")
+	if storage.SessionFromContext(ctx) == "" || rel != filepath.Join(owner, name) || len(id) != 29 || !strings.HasPrefix(id, "sh-") || name == id || strings.Trim(id[3:], "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
+		return nil, true, fmt.Errorf("terminal log unavailable in this session")
+	}
+	store, err := os.OpenRoot(b.dir)
+	if err != nil {
+		return nil, true, fmt.Errorf("terminal log store unavailable: %w", err)
+	}
+	defer store.Close()
+	info, err := store.Lstat(owner)
+	if err != nil || !info.IsDir() {
+		return nil, true, fmt.Errorf("terminal log directory unavailable")
+	}
+	root, err := store.OpenRoot(owner)
+	if err != nil {
+		return nil, true, fmt.Errorf("open terminal log directory: %w", err)
+	}
+	defer root.Close()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		return nil, true, fmt.Errorf("terminal log directory changed before preview")
+	}
+	info, err = root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, true, fmt.Errorf("terminal log not found or not a regular file")
+	}
+	if info.Size() > limit {
+		return nil, true, fmt.Errorf("terminal log exceeds the %d KiB preview limit", limit>>10)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, true, fmt.Errorf("open terminal log: %w", err)
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil, true, fmt.Errorf("terminal log changed before preview")
+	}
+	data, err = io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, true, fmt.Errorf("read terminal log: %w", err)
+	}
+	return data, true, nil
+}
+
 // ReadLog resolves a host-created log by session-owned ID, never by a supplied
 // path. Logs remain readable after a shell is forgotten or the host restarts.
 func (b *BackgroundShells) ReadLog(ctx context.Context, id string) ([]byte, error) {

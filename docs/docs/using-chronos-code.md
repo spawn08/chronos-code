@@ -116,7 +116,7 @@ The transcript shows short tool previews. Press `Ctrl+O` to expand or collapse c
 |---|---|
 | What did the agent try? | `/inspect` for the current or latest turn's text, tool arguments, results and errors. |
 | Which edits did it attempt this turn? | `/inspect changes` for captured edit calls and results, including attempts that failed. |
-| What's on disk now? | `/diff` for the Git diff against `HEAD`, including staged, unstaged and untracked changes, even ones you made before the task. |
+| What's on disk now? | [`/diff`](#review-workspace-changes) for a read-only Git snapshot, including changes that predate the turn. |
 | What context was available? | `/inspect context` for the latest context report, including source sizes, omissions and truncation. |
 | Is the task still running? | `/inspect operational` for task state, verification, remaining limits, specialists and changed paths. |
 
@@ -168,9 +168,21 @@ Click a visible HTTP or HTTPS address to launch your browser, or click a file re
 /preview docs/guide.md
 ```
 
-The viewer docks on the right at **90 columns or wider** and uses the transcript area on narrower screens. Scroll over the pane and press `Esc` to dismiss it. A `:line`, `:line:column` or `#Lline` suffix opens the source at that line. Links in Markdown resolve relative to the displayed file. The viewer accepts UTF-8 text up to 128 KiB inside the workspace, not binary files or paths that escape through symlinks.
+The viewer docks beside the chat at **90 columns or wider** by default. On narrower screens, it uses the full transcript width without covering the composer. For both `/preview` and `/diff`, click **[Expand]** (or **[+]** in a compact panel) to use the full transcript width, and **[Shrink]** to dock beside chat again. `Alt+Z` switches between the two sizes. Below **56 columns**, the panel stays full width until there's room to dock it.
+
+Use the mouse wheel over the preview or `Alt+↑` / `Alt+↓` to scroll. Click **[×]** or press `Esc` to close the preview.
+
+Markdown is formatted, HTML is shown as readable text without running scripts or loading resources, and other files are shown as wrapped plain text. Use a `:line`, `:line:column` or `#Lline` suffix to view the original source at that line, including for Markdown and HTML. Local links in Markdown and HTML resolve relative to the displayed file. The viewer accepts UTF-8 text up to 128 KiB. It can also open Chronos terminal logs from the current session, even though they're stored outside the workspace. Other files outside the workspace, binary files, and symlink escapes are blocked.
 
 If clicks don't work, check `/mouse` or type `/preview` followed by the destination. Mouse capture is on by default.
+
+## Review workspace changes
+
+Type `show diff` or `show me the diff` and press Enter to open the same read-only panel as `/diff`, without starting an agent turn. Standalone requests open the panel; prompts like `show the diff for main.go and explain it` still go to the agent. The panel compares tracked files on disk with `HEAD` and includes non-ignored untracked files. It isn't scoped to the agent's work: use `/inspect changes` to review the edit calls from the current or latest turn.
+
+The panel starts with a list of changed files, their statuses, and line totals. Click a file, or select it with `Alt+↑` / `Alt+↓` and open it with `Alt+→`. The patch shows one file at a time, with labeled changes, color-coded additions and deletions, and **Old** and **New** line-number columns when there is room. Scroll with the wheel or `Alt+↑` / `Alt+↓`. Click **[← Files]** (shown as **[←]** when space is tight) or press `Alt+←` to return to the list. Click **[×]** or press `Esc` to close the panel.
+
+Run `/diff` again to refresh. If the panel says **Partial diff**, use `git diff HEAD` for the full tracked patch and `git status --short` to list untracked files.
 
 ## Sessions
 

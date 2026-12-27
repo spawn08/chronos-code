@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestWorkspaceDiffIncludesTrackedAndUntrackedEdits(t *testing.T) {
@@ -45,6 +46,38 @@ func TestWorkspaceDiffIncludesTrackedAndUntrackedEdits(t *testing.T) {
 	}
 }
 
+func TestWorkspaceDiffPlainLanguageOpensPanel(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 112, Height: 24})
+	m.input.SetValue("show diff")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil || m.sending || m.turnID != 0 || m.diffRequestID == 0 {
+		t.Fatal("show diff did not schedule a local diff without starting an agent turn")
+	}
+	patch := parseWorkspacePatch("diff --git a/file.go b/file.go\n@@ -0,0 +1 @@\n+new line")
+	m.Update(diffSnapshotMsg{id: m.diffRequestID, patch: patch})
+	if m.document == nil || m.document.patch != patch || !strings.Contains(ansi.Strip(m.View().Content), "file.go") {
+		t.Fatal("show diff did not render the changed-files panel")
+	}
+
+	m.sending = true
+	m.shellPending = 1
+	previousID := m.diffRequestID
+	m.input.SetValue("Show   me the DIFF!")
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil || m.diffRequestID != previousID+1 || !m.sending || m.turnInterrupted || len(m.queuedMessages) != 0 {
+		t.Fatal("plain-language diff was queued or disturbed the running turn")
+	}
+	for _, prompt := range []string{
+		"show diff for file.go", "show diff and explain it", "don't show diff",
+		"`show diff`", "show diff\nthen fix it", "show\ndiff",
+	} {
+		if isWorkspaceDiffRequest(prompt) || immediateUICommand(prompt) {
+			t.Errorf("intercepted agent prompt %q", prompt)
+		}
+	}
+}
+
 func TestWorkspaceDiffCanBeInspectedDuringTurn(t *testing.T) {
 	m := newTestAppModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 24})
@@ -54,20 +87,21 @@ func TestWorkspaceDiffCanBeInspectedDuringTurn(t *testing.T) {
 	if cmd == nil || !m.sending || m.turnInterrupted {
 		t.Fatal("/diff interrupted active turn or blocked Update")
 	}
-	m.Update(diffSnapshotMsg{id: m.diffRequestID - 1, content: "stale"})
-	if m.inspection != nil {
+	m.Update(diffSnapshotMsg{id: m.diffRequestID - 1, patch: parseWorkspacePatch("stale")})
+	if m.document != nil {
 		t.Fatal("stale diff replaced view")
 	}
-	m.Update(diffSnapshotMsg{id: m.diffRequestID, content: "diff --git a/file b/file\n+new line"})
-	if m.inspection == nil || !strings.Contains(m.inspection.content, "+new line") || !m.sending {
+	m.Update(diffSnapshotMsg{id: m.diffRequestID, patch: parseWorkspacePatch("diff --git a/file b/file\n@@ -0,0 +1 @@\n+new line")})
+	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyRight, Mod: tea.ModAlt}))
+	if m.document == nil || !strings.Contains(ansi.Strip(m.document.viewport.GetContent()), "+new line") || !m.sending {
 		t.Fatal("workspace diff did not open as a live read-only snapshot")
 	}
-	m.handleInspectionKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m.openWorkspaceDiff()
 	pendingID := m.diffRequestID
 	m.inspectTurn("changes")
-	m.Update(diffSnapshotMsg{id: pendingID, content: "outdated diff"})
-	if strings.Contains(m.inspection.content, "outdated diff") {
+	m.Update(diffSnapshotMsg{id: pendingID, patch: parseWorkspacePatch("outdated diff")})
+	if m.document != nil || m.inspection == nil {
 		t.Fatal("in-flight diff replaced a newer inspection")
 	}
 }

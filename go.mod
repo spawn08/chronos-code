@@ -16,6 +16,7 @@ require (
 	github.com/odvcencio/gotreesitter v0.55.0
 	github.com/spawn08/chronos v0.0.0-00010101000000-000000000000
 	github.com/zalando/go-keyring v0.2.8
+	golang.org/x/net v0.63.0
 	golang.org/x/oauth2 v0.27.0
 	golang.org/x/tools v0.53.0
 	google.golang.org/protobuf v1.36.5
@@ -85,7 +86,6 @@ require (
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect

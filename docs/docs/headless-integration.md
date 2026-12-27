@@ -20,12 +20,13 @@ echo "$PROMPT" | chronos-code run \
   --max-turns 40 --ephemeral --prompt-stdin
 ```
 
-Check what a binary supports before relying on a flag:
+Check what the installed binary supports before relying on a flag:
 
 ```bash
 chronos-code version --json
-# {"version":"v0.8.0","commit":"…","capabilities":["stream-json","mcp-http","mcp-config","prompt-stdin","system-prompt","max-turns","thinking","ephemeral"], …}
 ```
+
+Read `capabilities` from the JSON output. For example, check for `stream-json` before requesting streaming output or `require-mcp` before passing `--require-mcp`.
 
 ## Flags
 
