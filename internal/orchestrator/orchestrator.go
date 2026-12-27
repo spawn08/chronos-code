@@ -907,6 +907,9 @@ func (h budgetHook) Before(ctx context.Context, evt *hooks.Event) error {
 	id, err := tracker.Reserve(sessionID, modelID, reservationInputTokens(evt, req, modelID), req.MaxTokens)
 	if err != nil {
 		if errors.Is(err, budget.ErrUnknownModel) && !tracker.HasUSDCap() {
+			if runtime, ok := taskRuntimeFromContext(ctx); ok && runtime.budget.Snapshot().Limits.CostMicrodollars > 0 {
+				return fmt.Errorf("reserve task model cost: %w", err)
+			}
 			if evt.Metadata == nil {
 				evt.Metadata = make(map[string]any)
 			}

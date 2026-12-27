@@ -34,7 +34,7 @@ func ExecutionEnvelope(result ExecutionResult, err error, metadata EnvelopeMetad
 		SchemaVersion: execution.SchemaVersionV1, TaskID: result.TaskID, SessionID: result.SessionID,
 		TenantID: metadata.TenantID, AgentID: result.AgentID, CorrelationID: metadata.CorrelationID,
 		Status: statusFor(reason, err), StopReason: reason, Content: content,
-		Usage: usageEnvelope(usage), CostMicrodollars: result.CostMicrodollars,
+		Usage: usageEnvelope(usage), CostMicrodollars: result.CostMicrodollars, UnpricedCalls: result.Budget.UnpricedCalls,
 		ChangedPaths: paths, Verification: verificationEnvelope(result.Verification),
 	}
 	if envelope.Status != execution.StatusSucceeded {
@@ -128,7 +128,7 @@ func errorEnvelope(reason execution.StopReason, err error) *execution.Error {
 
 func usageEnvelope(usage model.Usage) execution.Usage {
 	return execution.Usage{
-		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
+		PromptTokens: usage.UncachedPromptTokens(), CompletionTokens: usage.CompletionTokens,
 		CacheReadTokens: usage.CacheReadTokens, CacheCreationTokens: usage.CacheCreationTokens,
 	}
 }

@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -148,18 +149,21 @@ func (r *taskRuntime) addUsageLocked(usage model.Usage, price budget.ModelPrice,
 	usage.PromptTokens = usage.UncachedPromptTokens()
 	usage.CacheReadInPrompt = false
 	tokens := int64(usage.PromptTokens + usage.CacheCreationTokens + usage.CompletionTokens)
-	var cost int64
-	if priceErr == nil {
-		incurred, err := price.IncurredCost(usage)
-		if err != nil {
-			return fmt.Errorf("price model usage: %w", err)
+	if priceErr != nil {
+		r.usage.Add(usage)
+		err := r.budget.AddUnpricedUsage(tokens)
+		// A summary-only caller can discover missing pricing after the call.
+		if r.budget.Snapshot().Limits.CostMicrodollars > 0 {
+			return errors.Join(priceErr, err)
 		}
-		cost = int64(incurred)
-	} else if r.budget.Snapshot().Limits.CostMicrodollars > 0 {
-		return priceErr
+		return err
+	}
+	cost, err := price.IncurredCost(usage)
+	if err != nil {
+		return fmt.Errorf("price model usage: %w", err)
 	}
 	r.usage.Add(usage)
-	return r.budget.AddUsage(tokens, cost)
+	return r.budget.AddUsage(tokens, int64(cost))
 }
 
 func withTaskRuntime(ctx context.Context, runtime *taskRuntime) context.Context {

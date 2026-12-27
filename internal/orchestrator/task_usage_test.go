@@ -118,3 +118,47 @@ func TestBilledSubagentFailureCountsAgainstTask(t *testing.T) {
 		t.Fatalf("observed usage = %+v", observed)
 	}
 }
+
+func TestUnpricedDelegationSurvivesCompletionAndResume(t *testing.T) {
+	o := newTestOrch(t)
+	id := o.CurrentSessionID()
+	h := deliveryBudgetHook{session: budgetHook{orchestrator: o, tracker: o.budget}}
+	for _, cap := range []int64{1, 0} {
+		runtime, err := newTaskRuntimeWithLimits("task", t.TempDir(), execution.TaskLimits{CostMicrodollars: cap})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := storage.WithSession(withTaskRuntime(t.Context(), runtime), id)
+		ctx = context.WithValue(ctx, subagentActiveKey{}, true)
+		e := &hooks.Event{Type: hooks.EventModelCallBefore, Input: &model.ChatRequest{Model: "private-deployment"}}
+		err = h.Before(ctx, e)
+		if cap > 0 {
+			if !errors.Is(err, budget.ErrUnknownModel) {
+				t.Fatalf("task cap admitted unpriced child: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Type = hooks.EventModelCallAfter
+		e.Output = &model.ChatResponse{Usage: model.Usage{PromptTokens: 1000, CacheReadInPrompt: true, CacheReadTokens: 800, CacheCreationTokens: 50, CompletionTokens: 10}}
+		if err := h.After(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		var result ExecutionResult
+		populateRuntimeResult(&result, runtime)
+		envelope := ExecutionEnvelope(result, nil, EnvelopeMetadata{})
+		if envelope.UnpricedCalls != 1 || envelope.Usage.PromptTokens != 150 || result.Budget.Tokens != 210 {
+			t.Fatalf("unpriced task: %+v, budget: %+v", envelope, result.Budget)
+		}
+	}
+	reopened := &Orchestrator{store: o.store, usageFiles: o.usageFiles}
+	if err := reopened.restoreSessionUsage(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	want := budget.SessionCost{InputTokens: 150, CacheReadTokens: 800, CacheCreationTokens: 50, OutputTokens: 10, UnpricedCalls: 1}
+	if got := reopened.currentUSDBudget().Cost(id); got != want || got != o.SessionCost() {
+		t.Fatalf("restored = %+v, live = %+v, want %+v", got, o.SessionCost(), want)
+	}
+}

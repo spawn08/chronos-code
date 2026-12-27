@@ -37,6 +37,7 @@ type BudgetSnapshot struct {
 	ToolCalls          int
 	Tokens             int64
 	CostMicrodollars   int64
+	UnpricedCalls      int64
 	Elapsed            time.Duration
 	ExhaustedDimension BudgetDimension
 }
@@ -80,6 +81,15 @@ func (b *TaskBudget) ConsumeToolCall() error {
 }
 
 func (b *TaskBudget) AddUsage(tokens, costMicrodollars int64) error {
+	return b.addUsage(tokens, costMicrodollars, false)
+}
+
+// AddUnpricedUsage counts the tokens without claiming that the call was free.
+func (b *TaskBudget) AddUnpricedUsage(tokens int64) error {
+	return b.addUsage(tokens, 0, true)
+}
+
+func (b *TaskBudget) addUsage(tokens, costMicrodollars int64, unpriced bool) error {
 	if tokens < 0 || costMicrodollars < 0 {
 		return fmt.Errorf("task budget usage must be non-negative")
 	}
@@ -90,6 +100,9 @@ func (b *TaskBudget) AddUsage(tokens, costMicrodollars int64) error {
 	}
 	if costMicrodollars > math.MaxInt64-b.used.CostMicrodollars {
 		return fmt.Errorf("task budget %s usage overflow", BudgetCost)
+	}
+	if unpriced {
+		b.used.UnpricedCalls++
 	}
 	b.used.Tokens += tokens
 	b.used.CostMicrodollars += costMicrodollars
