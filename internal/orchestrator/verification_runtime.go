@@ -30,13 +30,12 @@ type taskRuntime struct {
 	ledger        *execution.Ledger
 	claims        *claims.Store
 	// claimsPath is the durable claims snapshot; empty keeps claims in memory.
-	claimsPath       string
-	claimsSaveMu     sync.Mutex
-	budget           *execution.TaskBudget
-	usageMu          sync.Mutex
-	usage            model.Usage
-	roundUsage       bool
-	costMicrodollars int64
+	claimsPath   string
+	claimsSaveMu sync.Mutex
+	budget       *execution.TaskBudget
+	usageMu      sync.Mutex
+	usage        model.Usage
+	roundUsage   bool
 	// refusesShell reports whether the security policy refuses a shell
 	// command outright; nil refuses nothing.
 	refusesShell func(command string) bool
@@ -160,7 +159,6 @@ func (r *taskRuntime) addUsageLocked(usage model.Usage, price budget.ModelPrice,
 		return priceErr
 	}
 	r.usage.Add(usage)
-	r.costMicrodollars += cost
 	return r.budget.AddUsage(tokens, cost)
 }
 
@@ -322,8 +320,9 @@ func populateRuntimeResult(result *ExecutionResult, runtime *taskRuntime) {
 		return
 	}
 	runtime.usageMu.Lock()
+	result.Budget = runtime.budget.Snapshot()
 	result.Usage = runtime.usage
-	result.CostMicrodollars = runtime.costMicrodollars
+	result.CostMicrodollars = result.Budget.CostMicrodollars
 	runtime.usageMu.Unlock()
 
 	state, err := runtime.snapshot()

@@ -202,10 +202,6 @@ func (o *Orchestrator) finishUnsuccessfulSessionUsage(ctx context.Context, evt *
 	return o.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: !known || attempts > 0})
 }
 
-func reportedSessionUsage(resp *model.ChatResponse) bool {
-	return resp != nil && (resp.UsageKnown || resp.Usage != (model.Usage{}))
-}
-
 func (o *Orchestrator) recordSessionUsage(ctx context.Context, evt *hooks.Event, usage model.Usage, spent budget.Microdollars, unpriced bool) error {
 	id := storage.SessionFromContext(ctx)
 	record := sessionUsageRecord{Cost: budget.SessionCost{

@@ -88,6 +88,8 @@ func TestDeliveryModelHookPreservesUnknownProviderOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	event.Type = hooks.EventModelCallAfter
+	// A cache convention alone is not a provider report of zero tokens.
+	event.Output = &model.ChatResponse{Usage: model.Usage{CacheReadInPrompt: true}}
 	if err := hook.After(ctx, event); err != nil {
 		t.Fatal(err)
 	}

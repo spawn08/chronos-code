@@ -19,12 +19,19 @@ func TestTelemetryRecordsCacheTokensAndCost(t *testing.T) {
 		name         string
 		model        string
 		usage        model.Usage
+		failed       bool
 		wantUnpriced int
 	}{
 		{
 			name:  "priced anthropic call with cache",
 			model: "claude-sonnet-5-5",
 			usage: model.Usage{PromptTokens: 400, CompletionTokens: 1000, CacheReadTokens: 100000, CacheCreationTokens: 20000},
+		},
+		{
+			name:   "interrupted but billed",
+			model:  "gpt-4o",
+			usage:  model.Usage{PromptTokens: 1000, CacheReadTokens: 800, CacheReadInPrompt: true, CompletionTokens: 20},
+			failed: true,
 		},
 		{
 			name:         "unknown model is unpriced, not free",
@@ -46,6 +53,9 @@ func TestTelemetryRecordsCacheTokensAndCost(t *testing.T) {
 			// As in production: the response carries no model; the request does.
 			evt.Input = &model.ChatRequest{Model: tt.model}
 			evt.Output = &model.ChatResponse{Usage: tt.usage}
+			if tt.failed {
+				evt.Error = context.Canceled
+			}
 			if err := recorder.After(ctx, evt); err != nil {
 				t.Fatalf("After: %v", err)
 			}

@@ -56,10 +56,10 @@ func (h deliveryBudgetHook) After(ctx context.Context, event *hooks.Event) error
 	err := errors.Join(recordTaskRound(ctx, event), h.usage.After(ctx, event), h.session.After(ctx, event))
 	// Observers may write to a slow stream. Settle both reservations first.
 	observe, _ := ctx.Value(modelUsageObserverKey{}).(func(string, model.Usage))
-	if observe != nil && event.Type == hooks.EventModelCallAfter && event.Error == nil {
+	if observe != nil && event.Type == hooks.EventModelCallAfter {
 		req, _ := event.Input.(*model.ChatRequest)
 		response, _ := event.Output.(*model.ChatResponse)
-		if req != nil && response != nil {
+		if req != nil && budget.ReportedUsage(response) {
 			observe(req.Model, response.Usage)
 		}
 	}
@@ -68,19 +68,19 @@ func (h deliveryBudgetHook) After(ctx context.Context, event *hooks.Event) error
 
 type modelUsageObserverKey struct{}
 
-// WithModelUsageObserver reports each successful provider round, including
-// delegated calls. The observer must be safe for concurrent use.
+// WithModelUsageObserver reports provider usage, including billed failures
+// and delegated calls. The observer must be safe for concurrent use.
 func WithModelUsageObserver(ctx context.Context, observe func(string, model.Usage)) context.Context {
 	return context.WithValue(ctx, modelUsageObserverKey{}, observe)
 }
 
 func recordTaskRound(ctx context.Context, event *hooks.Event) error {
 	runtime, ok := taskRuntimeFromContext(ctx)
-	if !ok || event.Type != hooks.EventModelCallAfter || event.Error != nil {
+	if !ok || event.Type != hooks.EventModelCallAfter {
 		return nil
 	}
 	response, _ := event.Output.(*model.ChatResponse)
-	if response == nil {
+	if !budget.ReportedUsage(response) {
 		return nil
 	}
 	var price budget.ModelPrice
@@ -194,7 +194,7 @@ func (deliveryUsageHook) After(ctx context.Context, event *hooks.Event) error {
 		return lease.Store.CancelUnusedReservation(accountingCtx, lease.Lease.Delivery.DeliveryScope, lease.Lease.Delivery.ID, callID)
 	}
 	response, _ := event.Output.(*model.ChatResponse)
-	if response == nil || response.Usage == (model.Usage{}) && !response.UsageKnown {
+	if !budget.ReportedUsage(response) {
 		return lease.Store.MarkProviderUsageUnknownWithDuration(accountingCtx, lease.Lease.Delivery.DeliveryScope, lease.Lease.Delivery.ID, callID, time.Since(started).Nanoseconds())
 	}
 	actual := execution.IncurredUsage{

@@ -74,6 +74,16 @@ func (p ModelPrice) ratesFor(promptTokens int) Rates {
 	return rates
 }
 
+// ReportedUsage distinguishes an explicit zero from an omitted usage report.
+// Providers may set the cache convention even when no counts were returned.
+func ReportedUsage(resp *model.ChatResponse) bool {
+	if resp == nil {
+		return false
+	}
+	u := resp.Usage
+	return resp.UsageKnown || u.PromptTokens != 0 || u.CompletionTokens != 0 || u.CacheReadTokens != 0 || u.CacheCreationTokens != 0
+}
+
 // SessionCost is an atomic snapshot of one session's reconciled usage and
 // outstanding pre-call reservations. UnpricedCalls counts completed calls
 // whose model had no price entry: their tokens are included but their cost

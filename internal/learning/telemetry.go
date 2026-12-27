@@ -490,11 +490,11 @@ func eventFingerprint(value any) (string, error) {
 // matches the cost the TUI reports. A model without a price entry is counted
 // as unpriced rather than recorded as free.
 func (e *telemetryEvent) recordUsage(evt *hooks.Event) {
-	if evt.Error != nil {
+	if evt.Type != hooks.EventModelCallAfter {
 		return
 	}
-	response, ok := evt.Output.(*model.ChatResponse)
-	if !ok || response == nil {
+	response, _ := evt.Output.(*model.ChatResponse)
+	if !budget.ReportedUsage(response) {
 		return
 	}
 	u := response.Usage
@@ -502,9 +502,6 @@ func (e *telemetryEvent) recordUsage(evt *hooks.Event) {
 	e.outputTokens = u.CompletionTokens
 	e.cacheRead = u.CacheReadTokens
 	e.cacheWrite = u.CacheCreationTokens
-	if e.inputTokens+e.outputTokens+e.cacheRead+e.cacheWrite == 0 {
-		return
-	}
 	price, err := budget.PriceForModel(eventModel(evt, response))
 	if err != nil {
 		e.unpriced = true

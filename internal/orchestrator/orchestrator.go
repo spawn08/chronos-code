@@ -953,7 +953,7 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	}
 	if unpriced, ok := evt.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
 		delete(evt.Metadata, budgetUnpricedMetadataKey)
-		if resp, ok := evt.Output.(*model.ChatResponse); ok && reportedSessionUsage(resp) {
+		if resp, ok := evt.Output.(*model.ChatResponse); ok && budget.ReportedUsage(resp) {
 			unpriced.tracker.RecordUnpriced(unpriced.sessionID, resp.Usage)
 			return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, 0, true)
 		}
@@ -965,7 +965,7 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	}
 	delete(evt.Metadata, budgetReservationMetadataKey)
 	resp, _ := evt.Output.(*model.ChatResponse)
-	if !reportedSessionUsage(resp) {
+	if !budget.ReportedUsage(resp) {
 		return errors.Join(reservation.tracker.ReconcileUsage(reservation.id, model.Usage{}), h.orchestrator.finishUnsuccessfulSessionUsage(ctx, evt))
 	}
 	price, err := reservation.tracker.ReservedPrice(reservation.id)
@@ -2272,7 +2272,6 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 		return result, err
 	}
 	result.Response, result.Verification, result.StopReason, err = o.repairBlocking(ctx, a, sessionID, request, classification, taskRuntime, result.Response)
-	result.Budget = taskRuntime.budget.Snapshot()
 	populateRuntimeResult(&result, taskRuntime)
 	if err != nil {
 		o.recordEpisode(ctx, request.Message, "", err)
@@ -2515,7 +2514,7 @@ func (o *Orchestrator) assessStreamWithRepair(ctx context.Context, stream <-chan
 		complete := func(decision verification.Decision, reason execution.StopReason, err error) {
 			releaseScopedRuleState(storage.WithSession(ctx, sessionID), a)
 			flushHeld()
-			result := ExecutionResult{Verification: decision, Budget: runtime.budget.Snapshot(), StopReason: reason}
+			result := ExecutionResult{Verification: decision, StopReason: reason}
 			populateRuntimeResult(&result, runtime)
 			completed <- ExecutionCompletion{
 				Verification: result.Verification, Budget: result.Budget, StopReason: result.StopReason,
