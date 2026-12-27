@@ -12,7 +12,7 @@ Run `chronos-code` in your project folder. **A turn** starts when you send a req
 |---|---|
 | `Where is the shipping threshold defined?` | Ask the active agent. |
 | `Explain @shipping.cjs` | Include a file excerpt with your question. |
-| `@reviewer Check the shipping tests for missing cases` | Switch agents and send the request. |
+| `@reviewer Check the shipping tests for missing cases` | Switch to a configured reviewer and send the request. |
 | `/help` | Show commands and shortcuts. |
 | `!git status --short` | Run a workspace command yourself, subject to policy. |
 
@@ -40,19 +40,25 @@ A mention includes **an excerpt**, not necessarily the whole file. Up to eight f
 
 Large pastes appear as placeholders while you compose. You can delete a placeholder before sending. If the request exceeds the inline budget, Chronos Code saves the full request as an artifact and gives the agent a reference to read.
 
-### Call a specialist
+### Delegate an independent review
 
-Start a message with a known agent name to switch to it:
-
-```text
-@debugger TestCheckout fails intermittently. Find what state leaks between cases.
-```
-
-The specialist **stays active**. Check with `/agent`, list choices with `/agents`, or switch back with `/agent chronos-code`. To get a separate opinion without switching, use a [subagent](./agents-and-skills):
+For a small fix, stay in the main conversation. For a second opinion, ask for a focused, read-only investigation. The default agent can create a temporary specialist without a named role:
 
 ```text
-/subagent reviewer Check the working tree for missing boundary tests. Report findings only.
+Delegate a read-only review of shipping.cjs. Have the specialist check the
+threshold at 4999, 5000 and 5001 cents. Return file:line evidence and
+unanswered questions. Don't edit files or start a second implementation.
 ```
+
+If `/agents` lists a role you want to use, call it directly. The examples below assume you [configured a reviewer](./agents-and-skills#custom-agents).
+
+| Intent | Command |
+|---|---|
+| Switch the active agent | `/agent reviewer` |
+| Request a separate report without switching | `/subagent reviewer Check shipping.cjs against its tests` |
+| Include recent chat text for a follow-up | `/subagent --fork reviewer Recheck the boundary we discussed` |
+
+`--fork` adds up to 8 KiB of recent whole messages from the displayed conversation. It excludes raw tool events, system blocks and interrupted responses. **The conversation may contain sensitive text** and the specialist can use a different model. Omit `--fork` to send a self-contained assignment. This is not a separate Git worktree: avoid concurrent edits to the same files.
 
 ## Plan mode
 
@@ -130,6 +136,40 @@ On Windows, Chronos Code uses PowerShell 7 (`pwsh`) if installed, otherwise Wind
 
 Each command starts fresh in the workspace. A `cd` or environment assignment won't persist to the next command. `Ctrl+C` stops a foreground command without leaving the terminal. Sending another prompt while the command runs queues it until the command finishes.
 
+### Background jobs
+
+Use `!` for a command you want to wait for. For a long test or watcher, use `/bg` and keep working:
+
+```text
+/bg go test ./...
+/jobs
+```
+
+Copy the **full ID** returned by the command. Replace the examples below with that ID. Shells use `sh-…`; supervised tool runs, including specialists that yield early, use `run-…`.
+
+| Command | What happens |
+|---|---|
+| `/jobs` | Show a snapshot of session shells and active runs, even during a turn. Reopen to refresh. |
+| `/jobs output sh-…` | Preview recent output without advancing the agent's read position. |
+| `/jobs output run-…` | Check the status or retrieve the final report without waiting. |
+| `/jobs send run-… Check only the boundary case` | Queue a correction for a running specialist at its next tool boundary. |
+| `/jobs stop sh-…` or `/jobs stop run-…` | Request cancellation. Check status again; stopping does not undo writes. |
+
+`/bg` uses the same workspace, permissions and shell policy as `!`. It is unavailable in the mandatory container sandbox. These jobs belong to the app, not to a persistent terminal service. Stop watchers before leaving. Finished shells are retained only briefly.
+
+## Open links and files
+
+Click a visible HTTP or HTTPS address to launch your browser, or click a file reference to inspect it without leaving the conversation. The destination is shown alongside a Markdown label. Check it before opening. Drag to select instead of following a link.
+
+```text
+/preview shipping.cjs:12
+/preview docs/guide.md
+```
+
+The viewer docks on the right at **90 columns or wider** and uses the transcript area on narrower screens. Scroll over the pane and press `Esc` to dismiss it. A `:line`, `:line:column` or `#Lline` suffix opens the source at that line. Links in Markdown resolve relative to the displayed file. The viewer accepts UTF-8 text up to 128 KiB inside the workspace, not binary files or paths that escape through symlinks.
+
+If clicks don't work, check `/mouse` or type `/preview` followed by the destination. Mouse capture is on by default.
+
 ## Sessions
 
 A session holds a conversation. By default, starting the app opens a fresh one. To pick up a thread, use `/session list`, type to filter, press `Tab` to inspect details, then `Esc` to return and `Enter` to resume.
@@ -145,15 +185,7 @@ A session holds a conversation. By default, starting the app opens a fresh one. 
 
 ## Memory
 
-To keep a fact beyond this session, send a single line:
-
-```text
-remember project: Shipping thresholds are stored in cents, not dollars.
-```
-
-Use `remember user:` for a preference or `remember:` for feedback. `/memory` lists notes and IDs. Use `recall-past: shipping thresholds` to ask about a topic or `forget: <id>` to remove a note.
-
-By default, Chronos Code saves explicit notes as YAML in `.chronos-code/memory/`. Layered memory and summaries from previous sessions are opt-in. See [Memory and sessions](./memory-and-sessions) for what persists and what's opt-in.
+Ask in ordinary language: “Remember for this project that shipping thresholds are stored in cents, not dollars.” Then run `/memory` to check what was actually saved. Use a **project note** for repository facts and a **user note** for personal preferences. See [Memory and sessions](./memory-and-sessions) for limits, revisions and older records.
 
 ## Models, thinking and cost
 
@@ -164,6 +196,12 @@ By default, Chronos Code saves explicit notes as YAML in `.chronos-code/memory/`
 | `/context` | Model window, latest usage, context sources and discovered project instructions. This is a report, not the raw prompt. |
 | `/usage` | Last-turn and session input, cached and uncached tokens, reuse, output, cost and calls. The prefix counters show local changes, not confirmed cache evictions. |
 | `/budget` | Session token budget status. For a USD cap, launch with `chronos-code --budget 5`. |
+
+### Why context and cost can move in different directions
+
+`/context` answers **will the next request fit?** The estimate includes the messages, tool schemas, attachments and room for the answer. It is not a lifetime token counter. `/usage` answers **what has this session used?** It includes repeated model calls and delegated work. A cached prompt still takes context space even if the provider charges less for it. Compacting a conversation can free space, but cannot undo a charge.
+
+The terminal shows a spend notice every **$25** by default. The notice is not a limit, a billing statement or a new model message. `≥` marks a lower bound when pricing or history is incomplete. A failed request can still cost money when the provider reports usage. [Change the interval](./configuration#session-spend-notices) or set a separate spending cap before a long task.
 
 ## Copying
 

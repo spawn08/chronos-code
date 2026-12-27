@@ -22,6 +22,16 @@ Ask the agent to remember “I prefer short diffs” or “This repo stores pric
 - Each note is Markdown, up to **40 lines and 1,536 UTF-8 bytes**. The current notes are included as data from the first request, within the context budget. No matching search words are needed. Check facts before relying on them.
 - Use `/memory` to inspect both notes and their revisions. Ask the agent to correct or clear a note. `memory_read` returns its current revision. To undo a mistake, read one of the last three revisions and write the corrected content against the **current** revision. Clearing a note doesn't erase backups or earlier conversations.
 
+### When the agent suggests a change
+
+A writable agent can propose a note during an ordinary task. There is no extra model call after every answer. Once the current note uses more than 75% of either allowance, the model can receive a reminder to merge duplicates and remove stale details. This is guidance, not automatic deletion. Use `/memory` to verify the result.
+
+| Good candidates | Keep out of notes |
+|---|---|
+| A verified setup step not obvious from the code | Today's pass count or a pasted test log |
+| A recurring preference for how to present a review | A one-off formatting request |
+| A repository constraint that is easy to miss | An unconfirmed diagnosis, credentials or customer data |
+
 ### Older YAML notes
 
 `/memory` shows the current user and project notes and their revisions. Use `/memory legacy` or `chronos-code memory` to inspect existing workspace notes. They are separate from the two managed notes and aren't imported automatically. To restore the older keyword recall and one-line `remember project:`, `recall-past:` and `forget:` messages, set `memory.agent_managed: false` and `memory.auto_extract: true`. Even the legacy `user` category is project-local.
