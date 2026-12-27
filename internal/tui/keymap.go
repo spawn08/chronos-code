@@ -60,7 +60,7 @@ func immediateUICommand(line string) bool {
 		return false
 	}
 	switch strings.ToLower(fields[0]) {
-	case "/copy", "/preview", "/mouse", "/perf", "/help", "/h", "/quit", "/exit", "/q", "/inspect", "/diff":
+	case "/copy", "/preview", "/mouse", "/perf", "/help", "/h", "/quit", "/exit", "/q", "/inspect", "/diff", "/jobs":
 		return true
 	case "/session":
 		return len(fields) == 2 && strings.EqualFold(fields[1], "list")
@@ -86,6 +86,9 @@ Commands:
   /inspect [context|changes|operational]
                      Browse full tool inputs/results and captured edits; Esc closes
   /diff              Inspect current workspace diff (tracked and untracked)
+  /jobs              List session shells and active subagents, even while busy
+  /jobs output <id>  Preview recent shell output without consuming it
+  /jobs stop <id>    Stop a running shell by its full ID
   /status            Show immutable operational state and VCS changes
   /task retry|resume Continue an eligible stopped task without replaying its request
   /resume [id]       Resume the latest (or given) session

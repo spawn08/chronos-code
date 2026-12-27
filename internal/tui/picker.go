@@ -214,7 +214,7 @@ var paletteCommands = []string{
 	"/agents", "/agent", "/model", "/think", "/login", "/logout", "/whoami",
 	"/context", "/usage", "/status", "/task", "/stream", "/session", "/resume", "/compact", "/rewind", "/plan", "/ppd", "/learn", "/sandbox", "/memory", "/budget", "/workspace", "/add-dir",
 	"/skills", "/mcp", "/subagent", "/copy", "/preview", "/mouse", "/clear", "/perf", "/help", "/quit",
-	"/session list", "/inspect", "/diff",
+	"/session list", "/inspect", "/diff", "/jobs",
 }
 
 // Reuse help as the source of truth for descriptions. Keep the slash

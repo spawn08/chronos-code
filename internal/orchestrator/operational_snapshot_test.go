@@ -1,7 +1,10 @@
 package orchestrator
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/spawn08/chronos/storage"
 
 	"github.com/spawn08/chronos-code/internal/verification"
 )
@@ -24,5 +27,17 @@ func TestOperationalBounds(t *testing.T) {
 	}
 	if got := len(boundSpecialists(specialists)); got != maxOperationalItems {
 		t.Fatalf("boundSpecialists length = %d, want %d", got, maxOperationalItems)
+	}
+}
+
+func TestRunningToolsScopesSubagents(t *testing.T) {
+	o := &Orchestrator{active: "coder", sessions: map[string]string{"coder": "session"}, toolSupervisor: &toolSupervisor{runs: map[string]*supervisedTool{
+		"run-a": {id: "run-a", name: "spawn_subagent", owner: "tenant\x00session"},
+		"run-b": {id: "run-b", name: "spawn_subagent", owner: "tenant\x00other"},
+		"run-c": {id: "run-c", name: "spawn_subagent", owner: "other\x00session"},
+	}}}
+	got := o.RunningTools(storage.WithTenant(t.Context(), "tenant"))
+	if len(got) != 1 || !strings.Contains(got[0], "run-a spawn_subagent running") {
+		t.Fatalf("active tools = %q", got)
 	}
 }

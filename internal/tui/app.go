@@ -868,6 +868,12 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.finalizeTurn(msg.err)
 
+	case jobsSnapshotMsg:
+		if m.inspection == msg.pending {
+			m.openInspection("Session jobs", msg.content)
+		}
+		return m, nil
+
 	case diffSnapshotMsg:
 		if msg.id != m.diffRequestID {
 			return m, nil
@@ -2100,6 +2106,7 @@ func (m *appModel) handleActivity(msg activityMsg) (tea.Model, tea.Cmd) {
 			m.activeTurnItems[idx].content = line
 			m.activityIndex[activityKey] = idx
 			delete(m.activityIndex, provisionalKey)
+			delete(m.activityArgs, provisionalKey)
 		} else {
 			// The call's streamed-input line becomes its running line.
 			inputKey := toolInputKey(agentID, callID)
@@ -2191,6 +2198,7 @@ func (m *appModel) handleActivity(msg activityMsg) (tea.Model, tea.Cmd) {
 			m.pendingToolCalls--
 		}
 		if toolName == "spawn_subagent" && m.pendingSubagents > 0 {
+			delete(m.activityArgs, activityKey)
 			m.pendingSubagents--
 		}
 	case chronosstream.EventCustom:
@@ -2725,6 +2733,8 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 		}
 		m.inspectTurn(arg)
 		return m, nil
+	case "/jobs":
+		return m, m.openJobs(arg)
 	case "/diff":
 		if arg != "" {
 			m.appendError(fmt.Errorf("usage: /diff"))
