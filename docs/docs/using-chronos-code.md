@@ -42,7 +42,7 @@ Large pastes appear as placeholders while you compose. You can delete a placehol
 
 ### Delegate an independent review
 
-For a small fix, stay in the main conversation. For a second opinion, ask for a focused, read-only investigation. The default agent can create a temporary specialist without a named role:
+**No slash command is required.** The default model decides whether to work directly or delegate an independent task to a temporary specialist with a limited tool set. For a small fix it can stay in the main conversation. To request a second opinion explicitly, ask for a focused review:
 
 ```text
 Delegate a read-only review of shipping.cjs. Have the specialist check the
@@ -137,6 +137,8 @@ On Windows, Chronos Code uses PowerShell 7 (`pwsh`) if installed, otherwise Wind
 Each command starts fresh in the workspace. A `cd` or environment assignment won't persist to the next command. `Ctrl+C` stops a foreground command without leaving the terminal. Sending another prompt while the command runs queues it until the command finishes.
 
 ### Background jobs
+
+The model can start a shell in the background immediately and continue other work. With the default configuration, a long-running foreground command also yields a job ID after 30 seconds rather than blocking the turn indefinitely. Normal approvals still apply. Starting a job does not mean its tests passed: the agent must collect the result.
 
 Use `!` for a command you want to wait for. For a long test or watcher, use `/bg` and keep working:
 
