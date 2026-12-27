@@ -12,6 +12,7 @@ import (
 
 	"github.com/spawn08/chronos-code/internal/apierror"
 	"github.com/spawn08/chronos-code/internal/modelinfo"
+	"github.com/spawn08/chronos-code/internal/modelsdev"
 	"github.com/spawn08/chronos/engine/hooks"
 	"github.com/spawn08/chronos/engine/model"
 )
@@ -298,6 +299,8 @@ func TestContextGuardEffectiveKnownAndUnknownLimits(t *testing.T) {
 		{"gpt-4", 8192, 8192},
 		{"gpt-4", 0, 8192},
 		{"gpt-5-mini", 0, 400000},
+		{"claude-sonnet-5-6", 0, 1_000_000},
+		{"global.anthropic.claude-opus-5-6", 128000, 128000},
 		{"gpt-5-nano", 128000, 128000},
 		{"custom-deployment", 128000, 128000},
 		{"custom-deployment", 4096, 4096},
@@ -576,5 +579,42 @@ func TestGuardRetainsStandingGuidanceWithinHardBudget(t *testing.T) {
 	}
 	if len(req.Messages) != 2 || req.Messages[0].Content != docs.Content {
 		t.Fatal("dropped instructions for optional cache headroom")
+	}
+}
+
+func TestGuardCatalogInputIsNotReducedByOutputTwice(t *testing.T) {
+	const id = "fixture-split-limit"
+	modelsdev.Apply(modelsdev.Catalog{"openai": {Models: map[string]modelsdev.Model{
+		id: {Limit: modelsdev.Limit{Context: 10000, Input: 6000, Output: 2000}},
+	}}})
+	t.Cleanup(func() { modelsdev.Apply(nil) })
+	summary := &model.ChatRequest{Model: id, Messages: []model.Message{{Role: model.RoleSystem, Content: "You are a conversation summarizer."}}}
+	if err := newContextGuardHook(id, 0).Before(t.Context(), &hooks.Event{Type: hooks.EventModelCallBefore, Input: summary}); err != nil || summary.MaxTokens != 2000 {
+		t.Fatalf("summary output=%d err=%v", summary.MaxTokens, err)
+	}
+	for _, tc := range []struct{ configured, budget int }{{0, 6000}, {7500, 5500}} {
+		guard := newContextGuardHook("other", 0, contextGuardOptions{ContextLimit: tc.configured})
+		req := &model.ChatRequest{Messages: []model.Message{{Role: model.RoleUser, Content: strings.Repeat(" task", tc.budget-7)}}}
+		evt := &hooks.Event{Type: hooks.EventModelCallBefore, Input: req, Metadata: map[string]any{"provider": &guardTestProvider{id: id}}}
+		if err := (outputTokensHook{unaryTokens: 4096}).Before(t.Context(), evt); err != nil || req.MaxTokens != 2000 {
+			t.Fatalf("output=%d err=%v", req.MaxTokens, err)
+		}
+		if err := guard.Before(t.Context(), evt); err != nil {
+			t.Fatalf("exact fit: %v", err)
+		}
+		req.Messages[0].Content += " task"
+		var overflow *ContextBudgetOverflowError
+		if err := guard.Before(t.Context(), evt); !errors.As(err, &overflow) || overflow.BudgetTokens != tc.budget {
+			t.Fatalf("one token over %d: %v", tc.budget, err)
+		}
+	}
+}
+
+func TestGuardUsesServedWindowBeforeUnknownDefault(t *testing.T) {
+	guard := newContextGuardHook("local", 0)
+	req := &model.ChatRequest{Messages: []model.Message{{Role: model.RoleUser, Content: strings.Repeat(" task", 10000)}}}
+	evt := &hooks.Event{Type: hooks.EventModelCallBefore, Input: req, Metadata: map[string]any{"provider": servedWindowProvider{outputTokensProvider{name: "ollama", model: "local"}, 32000}}}
+	if err := guard.Before(t.Context(), evt); err != nil {
+		t.Fatal(err)
 	}
 }

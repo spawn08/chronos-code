@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/spawn08/chronos-code/internal/modelsdev"
 	"github.com/spawn08/chronos-code/internal/tokencache"
 	"github.com/spawn08/chronos/engine/hooks"
 	"github.com/spawn08/chronos/engine/model"
@@ -144,20 +145,23 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if modelID == "" {
 		modelID = h.modelID
 	}
-	contextLimit := h.options.ContextLimit
-	if knownLimit, known := model.KnownContextLimit(modelID); known {
-		if contextLimit <= 0 || knownLimit < contextLimit {
-			contextLimit = knownLimit
-		}
-	} else if contextLimit <= 0 {
-		contextLimit = model.ContextLimit(modelID, 0)
+	limits := modelsdev.LimitsFor(modelID)
+	contextLimit := limits.Context
+	if contextLimit == 0 {
+		contextLimit, _ = model.KnownContextLimit(modelID)
 	}
-	// A deployment can serve a smaller window than the catalog (a local
-	// Ollama server's context setting), and may truncate silently past it.
+	if configured := h.options.ContextLimit; configured > 0 && (contextLimit == 0 || configured < contextLimit) {
+		contextLimit = configured
+	}
+	// A reported deployment window beats a guessed default, but cannot
+	// enlarge a configured or known model window.
 	if provider, ok := evt.Metadata["provider"].(model.Provider); ok && provider != nil {
-		if served, ok := model.ServedContextLimit(ctx, provider); ok && served < contextLimit {
+		if served, ok := model.ServedContextLimit(ctx, provider); ok && (contextLimit == 0 || served < contextLimit) {
 			contextLimit = served
 		}
+	}
+	if contextLimit == 0 {
+		contextLimit = model.ContextLimit(modelID, 0)
 	}
 
 	baseCounter := h.tokens.ForModel(modelID)
@@ -189,10 +193,7 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if isSummary {
 		// The SDK's summary allowance can be spent entirely on hidden
 		// reasoning. Use spare room without squeezing out the source prompt.
-		cap := min(16384, contextLimit/2)
-		if limit := model.KnownOutputLimit(modelID); limit > 0 {
-			cap = min(cap, limit)
-		}
+		cap := capOutputTokens(modelID, min(16384, contextLimit/2), limits.Output)
 		headroom := contextLimit - margin - int(math.Ceil(float64(total+schemaTokens)*scale))
 		if headroom < 256 || cap < 256 {
 			return fmt.Errorf("compaction has insufficient context space for a summary; original history was kept")
@@ -201,13 +202,17 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	}
 	outputTokens := req.MaxTokens
 	if outputTokens <= 0 {
-		outputTokens = h.options.MaxOutputTokens
+		outputTokens = capOutputTokens(modelID, h.options.MaxOutputTokens, limits.Output)
 	}
 	// Keep at least the existing safety margin for provider framing/tokenizer
 	// differences, but never under-reserve an explicit output allowance.
 	outputTokens = max(outputTokens, margin)
 	// The ceiling is in provider tokens; convert it to local counter units.
-	effectiveLimit := int(float64(contextLimit-outputTokens)/scale) - schemaTokens
+	promptLimit := contextLimit - outputTokens
+	if limits.Input > 0 {
+		promptLimit = min(promptLimit, limits.Input)
+	}
+	effectiveLimit := int(float64(promptLimit)/scale) - schemaTokens
 	pinnedTokens := 0
 	for _, msg := range req.Messages {
 		if msg.Role == model.RoleSystem && !msg.Uncached {

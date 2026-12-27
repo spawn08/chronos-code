@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spawn08/chronos/engine/model"
@@ -244,20 +245,15 @@ func (c Catalog) Stats() Stats {
 func Apply(c Catalog) {
 	if c == nil {
 		budget.SetCatalogPrices(nil)
+		activeLimits.Store(nil)
 		model.SetContextLimitResolver(nil)
 		modelinfo.SetCatalogModels(nil)
 		return
 	}
 	budget.SetCatalogPrices(c.prices())
 	limits := c.contextLimits()
-	model.SetContextLimitResolver(func(name string) (int, bool) {
-		for _, key := range modelid.Candidates(name) {
-			if limit, ok := limits[key]; ok {
-				return limit, true
-			}
-		}
-		return 0, false
-	})
+	activeLimits.Store(&limits)
+	model.SetContextLimitResolver(promptLimit)
 	modelinfo.SetCatalogModels(c.modelInfos())
 }
 
@@ -329,25 +325,55 @@ func (r Rates) usd(catalogProvider string) budget.USDRates {
 	return rates
 }
 
-// contextLimits maps lowercase model IDs to the usable prompt window: the
-// input limit when models.dev publishes a smaller one, else the context
-// window.
-func (c Catalog) contextLimits() map[string]int {
-	limits := make(map[string]int)
+// TokenLimits keeps the full window separate from a smaller input cap.
+// The SDK consumes Input; request preflight reserves output against Context.
+type TokenLimits struct {
+	Context, Input, Output int
+}
+
+var activeLimits atomic.Pointer[map[string]TokenLimits]
+
+func (c Catalog) contextLimits() map[string]TokenLimits {
+	limits := make(map[string]TokenLimits)
 	c.eachModel(func(_, _ string, m Model) {
 		key := strings.ToLower(m.ID)
-		if _, taken := limits[key]; taken {
+		if _, taken := limits[key]; taken || m.Limit.Context < 1 || m.Limit.Context > math.MaxInt32 {
 			return
 		}
-		limit := m.Limit.Context
-		if m.Limit.Input > 0 && m.Limit.Input < limit {
-			limit = m.Limit.Input
+		l := TokenLimits{Context: int(m.Limit.Context), Input: int(m.Limit.Context)}
+		if m.Limit.Input >= 1 && m.Limit.Input < m.Limit.Context {
+			l.Input = int(m.Limit.Input)
 		}
-		if limit >= 1 && limit <= math.MaxInt32 {
-			limits[key] = int(limit)
+		if m.Limit.Output >= 1 && m.Limit.Output <= m.Limit.Context {
+			l.Output = int(m.Limit.Output)
 		}
+		limits[key] = l
 	})
 	return limits
+}
+
+// LimitsFor returns a snapshot of the live limits or zero for unknown IDs.
+func LimitsFor(name string) TokenLimits {
+	keys := modelid.Candidates(name)
+	if limits := activeLimits.Load(); limits != nil {
+		for _, key := range keys {
+			if l, ok := (*limits)[key]; ok {
+				return l
+			}
+		}
+	}
+	// These families are absent from the bundled SDK table. Keep the
+	// offline fallback narrow; arbitrary deployment names remain unknown.
+	switch keys[len(keys)-1] {
+	case "claude-opus-5-6", "claude-sonnet-5-6":
+		return TokenLimits{Context: 1_000_000, Input: 1_000_000}
+	}
+	return TokenLimits{}
+}
+
+func promptLimit(name string) (int, bool) {
+	limit := LimitsFor(name).Input
+	return limit, limit > 0
 }
 
 // modelInfos returns picker entries: tool-calling, non-deprecated models,
