@@ -707,11 +707,11 @@ func (c MemoryConfig) SemanticMemoryEnabled() bool {
 
 type SessionConfig struct {
 	UsageBackend         string `yaml:"usage_backend,omitempty"` // auto (default), database, or files
-	AutoResume           bool  `yaml:"auto_resume,omitempty"`
-	MaxHistoryTurns      int   `yaml:"max_history_turns,omitempty"`
-	MaxModelCallsPerTurn int   `yaml:"max_model_calls_per_turn,omitempty"`
-	RecallPriorSummaries *bool `yaml:"recall_prior_summaries,omitempty"`
-	ContextReport        *bool `yaml:"context_report,omitempty"`
+	AutoResume           bool   `yaml:"auto_resume,omitempty"`
+	MaxHistoryTurns      int    `yaml:"max_history_turns,omitempty"`
+	MaxModelCallsPerTurn int    `yaml:"max_model_calls_per_turn,omitempty"`
+	RecallPriorSummaries *bool  `yaml:"recall_prior_summaries,omitempty"`
+	ContextReport        *bool  `yaml:"context_report,omitempty"`
 }
 
 // RecallPriorSummariesEnabled preserves legacy programmatic callers. The bundled

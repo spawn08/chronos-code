@@ -30,7 +30,7 @@ func TestWebSearchOptIn(t *testing.T) {
 func TestNativeWebSearchConfig(t *testing.T) {
 	for _, provider := range []string{"openai", "azure", "azure-openai", "anthropic"} {
 		t.Run(provider, func(t *testing.T) {
-			cfg := mustConfig(t, "web_search: {provider: " + provider + "}")
+			cfg := mustConfig(t, "web_search: {provider: "+provider+"}")
 			mergeConfig(cfg, mustConfig(t, "web_search: {model: search-model}"), "project")
 			if cfg.WebSearch.Provider != provider || cfg.WebSearch.Model != "search-model" {
 				t.Fatalf("lost native search configuration: %+v", cfg.WebSearch)

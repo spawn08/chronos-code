@@ -409,7 +409,7 @@ Usage:
   chronos-code learn show <id>                           Show a suggestion's full YAML and rationale
   chronos-code learn accept <id>                         Apply a suggestion (agent or pattern)
   chronos-code learn reject <id>                          Discard a suggestion
-`+evalHelp+`  chronos-code team list                                   List configured teams
+` + evalHelp + `  chronos-code team list                                   List configured teams
   chronos-code team run <team_id> <message>                Run a team on a task
   chronos-code delivery backup <path> | restore <source> <new-path>  Offline delivery database snapshots
   chronos-code skills list                                  List discovered skills (project + user + bundled)
