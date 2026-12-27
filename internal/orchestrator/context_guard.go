@@ -211,10 +211,10 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	pinnedTokens := 0
 	for _, msg := range req.Messages {
 		if msg.Role == model.RoleSystem && !msg.Uncached {
-			pinnedTokens += counter.CountTokens([]model.Message{msg})
+			pinnedTokens += messageTokens(counter, msg)
 		}
 	}
-	evt.Metadata[guardBudgetMetadataKey] = map[string]any{"context_limit": contextLimit, "schema_tokens": schemaTokens, "output_reserve_tokens": outputTokens, "token_scale": h.tokenScale(modelID), "message_budget_tokens": effectiveLimit, "pinned_tokens": pinnedTokens, "original_message_tokens": total}
+	evt.Metadata[guardBudgetMetadataKey] = map[string]any{"context_limit": contextLimit, "schema_tokens": schemaTokens, "output_reserve_tokens": outputTokens, "token_scale": scale, "message_budget_tokens": effectiveLimit, "pinned_tokens": pinnedTokens, "original_message_tokens": total}
 	if effectiveLimit <= 0 || (isSummary && total > effectiveLimit) {
 		return &ContextBudgetOverflowError{ModelID: modelID, MessageTokens: total, BudgetTokens: effectiveLimit, ContextLimit: contextLimit, SchemaTokens: schemaTokens, OutputTokens: outputTokens}
 	}
@@ -246,9 +246,7 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if err != nil {
 		return err
 	}
-	// Trim below the budget so the next calls fit with the same prefix.
-	target := effectiveLimit - int(float64(effectiveLimit)*contextGuardHeadroom)
-	trimmed, droppedSources := trimMessages(counter, recoverable, protectedPrefix, target)
+	trimmed, droppedSources := trimMessages(counter, recoverable, protectedPrefix, effectiveLimit)
 	if model.AnthropicThinkingBoundToConversation(modelID) {
 		// Trimming edits earlier turns, so thinking kept from before it no
 		// longer verifies. Later blocks bind to this remembered, append-only
@@ -258,7 +256,8 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	for _, source := range droppedSources {
 		contextSourceOmitted(ctx, source, ContextOmittedBudget)
 	}
-	if tokens := counter.CountTokens(trimmed); tokens > effectiveLimit {
+	tokens := counter.CountTokens(trimmed)
+	if tokens > effectiveLimit {
 		return &ContextBudgetOverflowError{ModelID: modelID, MessageTokens: tokens,
 			BudgetTokens: effectiveLimit, ContextLimit: contextLimit,
 			SchemaTokens: schemaTokens, OutputTokens: outputTokens}
@@ -266,7 +265,7 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	h.rememberTrim(trimKey, modelID, req.Messages, trimmed, droppedSources)
 	evt.Metadata["chronos_code.context_guard_trim"] = "rebuilt"
 	req.Messages = trimmed
-	evt.Metadata[guardEstimateMetadataKey] = guardEstimate{modelID: modelID, tokens: counter.CountTokens(trimmed) + schemaTokens}
+	evt.Metadata[guardEstimateMetadataKey] = guardEstimate{modelID: modelID, tokens: tokens + schemaTokens}
 	return nil
 }
 
@@ -449,10 +448,16 @@ func (c guardTokenCounter) CountTokens(messages []model.Message) int {
 	return total
 }
 
+// messageTokens is the marginal cost of one message. CountTokens includes
+// conversation framing even for an empty slice; pay it only once per request.
+func messageTokens(counter model.TokenCounter, msg model.Message) int {
+	return counter.CountTokens([]model.Message{msg}) - counter.CountTokens(nil)
+}
+
 // trimMessages shrinks tool payloads first, then removes only complete older
 // user turns. The latest user message and every subsequent call/result stay.
-func trimMessages(counter model.TokenCounter, messages []model.Message, protectedPrefix, limit int) ([]model.Message, []ContextSourceKind) {
-	if limit <= 0 || counter == nil || protectedPrefix < 0 {
+func trimMessages(counter model.TokenCounter, messages []model.Message, protectedPrefix, budget int) ([]model.Message, []ContextSourceKind) {
+	if budget <= 0 || counter == nil || protectedPrefix < 0 {
 		return messages, nil
 	}
 	// Work on a copy so we don't mutate the original slice.
@@ -462,6 +467,11 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 	// Rebuild each preview from the original, avoiding nested truncation
 	// envelopes and preserving original full-result references.
 	total := counter.CountTokens(msgs)
+	if total <= budget {
+		return msgs, nil
+	}
+	// Leave room for more rounds, but not at the cost of standing guidance.
+	limit := budget - int(float64(budget)*contextGuardHeadroom)
 	for capBytes := maxToolResultBytes; total > limit; capBytes = max(256, capBytes/2) {
 		for i, m := range messages {
 			if m.Role == model.RoleTool && len(m.Content) > capBytes {
@@ -481,20 +491,20 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 		}
 	}
 	var dropped []ContextSourceKind
-	dropSources := func(sources []ContextSourceKind) {
+	dropSources := func(sources []ContextSourceKind, threshold int) {
 		for _, source := range sources {
-			for i := 0; total > limit && i < len(msgs); i++ {
+			for i := 0; total > threshold && i < len(msgs); i++ {
 				if msgs[i].Role != model.RoleSystem || msgs[i].Name == pinnedProjectRules || contextSourceFromMessage(msgs[i]) != source {
 					continue
 				}
-				total -= counter.CountTokens([]model.Message{msgs[i]})
+				total -= messageTokens(counter, msgs[i])
 				msgs = append(msgs[:i], msgs[i+1:]...)
 				dropped = append(dropped, source)
 				i--
 			}
 		}
 	}
-	dropSources(droppableContextSources)
+	dropSources(droppableContextSources, limit)
 	protectedPrefix = 0
 	for protectedPrefix < len(msgs) && msgs[protectedPrefix].Role == model.RoleSystem {
 		protectedPrefix++
@@ -510,9 +520,11 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 		}
 	}
 	var droppedUserPrompts []model.Message
+	// Advance through old turns once; move the retained suffix only at the end.
+	start := protectedPrefix
 	for total > limit {
 		nextUser := -1
-		for i := protectedPrefix + 1; i < len(msgs); i++ {
+		for i := start + 1; i < len(msgs); i++ {
 			if rawUserMessage(msgs[i]) {
 				nextUser = i
 				break
@@ -522,7 +534,7 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 			break
 		}
 		if keepUserPrompts {
-			for _, m := range msgs[protectedPrefix:nextUser] {
+			for _, m := range msgs[start:nextUser] {
 				if rawUserMessage(m) && len(m.Content) <= 4096 {
 					droppedUserPrompts = append(droppedUserPrompts, m)
 					if len(droppedUserPrompts) > 4 {
@@ -531,21 +543,24 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 				}
 			}
 		}
-		kept := append([]model.Message(nil), msgs[:protectedPrefix]...)
-		for _, m := range msgs[protectedPrefix:nextUser] {
+		for _, m := range msgs[start:nextUser] {
 			if m.Role == model.RoleSystem {
-				kept = append(kept, m)
+				msgs[protectedPrefix] = m
+				protectedPrefix++
+			} else {
+				total -= messageTokens(counter, m)
 			}
 		}
-		protectedPrefix = len(kept)
-		msgs = append(kept, msgs[nextUser:]...)
-		total = counter.CountTokens(msgs)
+		start = nextUser
+	}
+	if start > protectedPrefix {
+		msgs = append(msgs[:protectedPrefix], msgs[start:]...)
 	}
 	// Skills and project instructions sit in the provider's system prompt:
 	// dropping one invalidates the cached prompt after it and loses standing
 	// guidance, so they go only after every older turn is gone.
 	before := len(msgs)
-	dropSources(lastResortContextSources)
+	dropSources(lastResortContextSources, budget)
 	if len(msgs) != before {
 		// Room freed by dropping standing guidance must not be refilled with
 		// old prompts: that would trade the guidance for older turns.
@@ -555,11 +570,12 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 		// Do not trade the live task or tool progress for an old prompt.
 		for i := len(droppedUserPrompts) - 1; i >= 0 && i >= len(droppedUserPrompts)-4; i-- {
 			prompt := droppedUserPrompts[i]
-			if total+counter.CountTokens([]model.Message{prompt}) > limit {
+			size := messageTokens(counter, prompt)
+			if total+size > limit {
 				continue
 			}
 			msgs = append(msgs[:protectedPrefix], append([]model.Message{prompt}, msgs[protectedPrefix:]...)...)
-			total = counter.CountTokens(msgs)
+			total += size
 		}
 	}
 	return msgs, dropped

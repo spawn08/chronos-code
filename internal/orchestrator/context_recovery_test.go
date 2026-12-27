@@ -267,7 +267,7 @@ func BenchmarkRecoveryRememberedTrim(b *testing.B) {
 	guard := newContextGuardHook("gpt-4", 0)
 	counter := guardTokenCounter{model.NewTokenCounter("gpt-4")}
 	history := guardHistory(12, 600)
-	trimmed, dropped := trimMessages(counter, history, 1, gpt4GuardBudget-int(float64(gpt4GuardBudget)*contextGuardHeadroom))
+	trimmed, dropped := trimMessages(counter, history, 1, gpt4GuardBudget)
 	guard.rememberTrim("benchmark", "gpt-4", history, trimmed, dropped)
 	history = append(history, guardToolRound(100, 20)...)
 	b.ReportAllocs()
@@ -435,11 +435,10 @@ func TestRecoveryGuardRejectsSchemaOutputExhaustion(t *testing.T) {
 func BenchmarkRecoveryRebuiltTrim(b *testing.B) {
 	counter := guardTokenCounter{model.NewTokenCounter("gpt-4")}
 	history := append(guardHistory(12, 600), guardToolRound(100, 20)...)
-	target := gpt4GuardBudget - int(float64(gpt4GuardBudget)*contextGuardHeadroom)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		trimMessages(counter, history, 1, target)
+		trimMessages(counter, history, 1, gpt4GuardBudget)
 	}
 }
 

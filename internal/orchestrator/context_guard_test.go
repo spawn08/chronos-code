@@ -542,3 +542,39 @@ func TestCapResultPreservesReferencesAndSmallValues(t *testing.T) {
 		t.Fatal("small invalid UTF8 was not normalized")
 	}
 }
+
+func TestGuardCountsConversationFramingOnce(t *testing.T) {
+	counter := guardTokenCounter{model.NewTokenCounter("gpt-4")}
+	msgs := []model.Message{
+		{Role: model.RoleSystem, Content: "[Repository context] first"},
+		{Role: model.RoleSystem, Content: "[Repository context] second"},
+		{Role: model.RoleUser, Content: "task"},
+	}
+	// Removing just the first message leaves us one token over budget.
+	trimmed, dropped := trimMessages(counter, msgs, 2, counter.CountTokens(msgs[1:])-1)
+	if len(dropped) != 2 || !reflect.DeepEqual(trimmed, msgs[2:]) {
+		t.Fatalf("insufficient trim: %v", dropped)
+	}
+	evt := &hooks.Event{Type: hooks.EventModelCallBefore, Input: &model.ChatRequest{Messages: msgs}}
+	if err := newContextGuardHook("gpt-4", 0).Before(t.Context(), evt); err != nil {
+		t.Fatal(err)
+	}
+	budget := evt.Metadata[guardBudgetMetadataKey].(map[string]any)
+	if want := counter.CountTokens(msgs) - counter.CountTokens(msgs[2:]); budget["pinned_tokens"] != want {
+		t.Fatalf("pinned tokens = %v, want %d", budget["pinned_tokens"], want)
+	}
+}
+
+func TestGuardRetainsStandingGuidanceWithinHardBudget(t *testing.T) {
+	docs := model.Message{Role: model.RoleSystem, Content: "<project_instructions>" + strings.Repeat(" rule", 200)}
+	req := &model.ChatRequest{Messages: []model.Message{docs, {Role: model.RoleUser, Content: "prior"},
+		{Role: model.RoleAssistant, Content: strings.Repeat(" work", 500)},
+		{Role: model.RoleUser, Content: strings.Repeat(" task", 550)}}}
+	guard := newContextGuardHook("gpt-4", 0, contextGuardOptions{ContextLimit: 1000})
+	if err := guard.Before(t.Context(), &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Messages) != 2 || req.Messages[0].Content != docs.Content {
+		t.Fatal("dropped instructions for optional cache headroom")
+	}
+}
