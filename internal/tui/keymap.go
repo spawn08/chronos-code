@@ -86,6 +86,7 @@ Commands:
   /inspect [context|changes|operational]
                      Browse full tool inputs/results and captured edits; Esc closes
   /diff              Inspect current workspace diff (tracked and untracked)
+  /bg <command>      Start a workspace command in the background
   /jobs              List session shells and active subagents, even while busy
   /jobs output <id>  Preview shell output or collect a background report
   /jobs send <id> <message>  Queue guidance for a running specialist

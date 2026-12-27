@@ -166,3 +166,22 @@ func TestJobsSend(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBackgroundCommandUsesRegisteredShell(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m.orch.ActiveAgent().Tools.Register(&tool.Definition{Name: "shell", Permission: tool.PermAllow, Effects: []tool.Effect{tool.EffectProcessExecution}, Handler: func(_ context.Context, args map[string]any) (any, error) {
+		if args["command"] != "go test ./..." || args["run_in_background"] != true || args["block_until_ms"] != nil {
+			t.Fatalf("%v", args)
+		}
+		return map[string]any{"status": "running", "shell_id": "sh-abc"}, nil
+	}})
+	_, cmd := m.handleSubmit("/bg go test ./...")
+	if cmd == nil {
+		t.Fatal("missing command")
+	}
+	deliverShellCommand(m, cmd)
+	if m.shellPending != 0 || m.sending || !strings.Contains(m.viewport.GetContent(), "sh-abc") {
+		t.Fatal(m.viewport.GetContent())
+	}
+}

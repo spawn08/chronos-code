@@ -1549,7 +1549,7 @@ func (m *appModel) handleSubmit(line string) (tea.Model, tea.Cmd) {
 		explicitSkill = name
 		line = task
 	case strings.HasPrefix(line, "!"):
-		return m.handleShellEscape(line[1:])
+		return m.handleShellEscape(line[1:], false)
 	case strings.HasPrefix(line, "@"):
 		parts := strings.SplitN(line[1:], " ", 2)
 		if len(parts) == 2 && knownAgent(parts[0], m.orch.ListAgents()) {
@@ -2483,14 +2483,16 @@ func (m *appModel) afterViewportScroll() {
 	}
 }
 
-func (m *appModel) handleShellEscape(cmdStr string) (tea.Model, tea.Cmd) {
+func (m *appModel) handleShellEscape(cmdStr string, background bool) (tea.Model, tea.Cmd) {
 	cmdStr = strings.TrimSpace(cmdStr)
 	if cmdStr == "" {
 		m.appendError(fmt.Errorf("usage: !<command>"))
 		m.refreshViewport()
 		return m, nil
 	}
-	m.history.Add("!" + cmdStr)
+	if !background {
+		m.history.Add("!" + cmdStr)
+	}
 	m.appendSystem("$ " + cmdStr)
 	m.statusMsg = ""
 	m.turnInterrupted = false
@@ -2500,20 +2502,21 @@ func (m *appModel) handleShellEscape(cmdStr string) (tea.Model, tea.Cmd) {
 	m.resizeViewport()
 	m.refreshViewport()
 	ctx, orch, dir := m.turnCtx, m.orch, m.workspaceRoot()
-	return m, tea.Batch(m.startSpinner(), func() tea.Msg { return runShellEscape(ctx, orch, dir, cmdStr) })
+	return m, tea.Batch(m.startSpinner(), func() tea.Msg { return runShellEscape(ctx, orch, dir, cmdStr, background) })
 }
 
-func runShellEscape(ctx context.Context, orch *orchestrator.Orchestrator, dir, cmdStr string) tea.Msg {
+func runShellEscape(ctx context.Context, orch *orchestrator.Orchestrator, dir, cmdStr string, background bool) tea.Msg {
 	if orch == nil {
 		return shellDoneMsg{err: fmt.Errorf("shell: orchestrator is unavailable")}
 	}
-	// The user waits on their own command: block for its whole run rather
-	// than backgrounding it (the policy's execution limit still applies).
-	result, err := orch.ExecuteTool(ctx, "shell", map[string]any{
-		"command":        cmdStr,
-		"working_dir":    dir,
-		"block_until_ms": float64(userShellBlock.Milliseconds()),
-	})
+	args := map[string]any{"command": cmdStr, "working_dir": dir}
+	if background {
+		args["run_in_background"] = true
+	} else {
+		// The shell clamps foreground waits to the policy's execution limit.
+		args["block_until_ms"] = float64(userShellBlock.Milliseconds())
+	}
+	result, err := orch.ExecuteTool(ctx, "shell", args)
 	output, exitCode := shellToolOutput(result)
 	output = ansi.Strip(output)
 	if err == nil && exitCode != 0 {
@@ -2755,6 +2758,12 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 		}
 		m.inspectTurn(arg)
 		return m, nil
+	case "/bg":
+		if arg == "" {
+			m.appendError(fmt.Errorf("usage: /bg <command>"))
+			break
+		}
+		return m.handleShellEscape(arg, true)
 	case "/jobs":
 		return m, m.openJobs(arg)
 	case "/diff":
