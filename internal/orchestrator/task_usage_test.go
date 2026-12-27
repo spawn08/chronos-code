@@ -82,3 +82,83 @@ func TestTaskCapStillReconcilesDelegatedSpend(t *testing.T) {
 		t.Fatalf("delegated session cost = %+v", got)
 	}
 }
+
+func TestBilledSubagentFailureCountsAgainstTask(t *testing.T) {
+	runtime, err := newTaskRuntime("task", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := newTestOrch(t)
+	id := o.CurrentSessionID()
+	ctx := storage.WithSession(withTaskRuntime(t.Context(), runtime), id)
+	ctx = context.WithValue(ctx, subagentActiveKey{}, true)
+	var observed []model.Usage
+	ctx = WithModelUsageObserver(ctx, func(_ string, u model.Usage) { observed = append(observed, u) })
+	h := deliveryBudgetHook{session: budgetHook{orchestrator: o, tracker: o.budget}}
+	u := model.Usage{PromptTokens: 1000, CacheReadTokens: 800, CacheReadInPrompt: true, CompletionTokens: 20}
+	e := &hooks.Event{Type: hooks.EventModelCallBefore, Input: &model.ChatRequest{Model: "gpt-4o"}}
+	if err := h.Before(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	e.Type, e.Error = hooks.EventModelCallAfter, context.Canceled
+	e.Output = &model.ChatResponse{Usage: u, Reasoning: "already included in completion tokens"}
+	if err := h.After(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	var result ExecutionResult
+	populateRuntimeResult(&result, runtime)
+	// 200 * 2.5 + 800 * 1.25 + 20 * 10. Cache hits don't consume the operational token cap.
+	if result.CostMicrodollars != 1700 || result.Budget.CostMicrodollars != 1700 || result.Budget.Tokens != 220 || result.Usage.PromptTokens != 200 {
+		t.Fatalf("task usage = %+v, cost = %d, budget = %+v", result.Usage, result.CostMicrodollars, result.Budget)
+	}
+	if got := o.SessionCost(); got.SpentMicrodollars != 1700 || !got.HistoryIncomplete || got.ReservedMicrodollars != 0 {
+		t.Fatalf("session cost = %+v", got)
+	}
+	if len(observed) != 1 || observed[0] != u {
+		t.Fatalf("observed usage = %+v", observed)
+	}
+}
+
+func TestUnpricedDelegationSurvivesCompletionAndResume(t *testing.T) {
+	o := newTestOrch(t)
+	id := o.CurrentSessionID()
+	h := deliveryBudgetHook{session: budgetHook{orchestrator: o, tracker: o.budget}}
+	for _, cap := range []int64{1, 0} {
+		runtime, err := newTaskRuntimeWithLimits("task", t.TempDir(), execution.TaskLimits{CostMicrodollars: cap})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := storage.WithSession(withTaskRuntime(t.Context(), runtime), id)
+		ctx = context.WithValue(ctx, subagentActiveKey{}, true)
+		e := &hooks.Event{Type: hooks.EventModelCallBefore, Input: &model.ChatRequest{Model: "private-deployment"}}
+		err = h.Before(ctx, e)
+		if cap > 0 {
+			if !errors.Is(err, budget.ErrUnknownModel) {
+				t.Fatalf("task cap admitted unpriced child: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Type = hooks.EventModelCallAfter
+		e.Output = &model.ChatResponse{Usage: model.Usage{PromptTokens: 1000, CacheReadInPrompt: true, CacheReadTokens: 800, CacheCreationTokens: 50, CompletionTokens: 10}}
+		if err := h.After(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		var result ExecutionResult
+		populateRuntimeResult(&result, runtime)
+		envelope := ExecutionEnvelope(result, nil, EnvelopeMetadata{})
+		if envelope.UnpricedCalls != 1 || envelope.Usage.PromptTokens != 150 || result.Budget.Tokens != 210 {
+			t.Fatalf("unpriced task: %+v, budget: %+v", envelope, result.Budget)
+		}
+	}
+	reopened := &Orchestrator{store: o.store, usageFiles: o.usageFiles}
+	if err := reopened.restoreSessionUsage(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	want := budget.SessionCost{InputTokens: 150, CacheReadTokens: 800, CacheCreationTokens: 50, OutputTokens: 10, UnpricedCalls: 1}
+	if got := reopened.currentUSDBudget().Cost(id); got != want || got != o.SessionCost() {
+		t.Fatalf("restored = %+v, live = %+v, want %+v", got, o.SessionCost(), want)
+	}
+}

@@ -107,6 +107,7 @@ type ExecutionEnvelope struct {
 	// can route across tiers. Omitted when no per-model usage was observed.
 	UsageByModel     map[string]Usage     `json:"usage_by_model,omitempty"`
 	CostMicrodollars int64                `json:"cost_microdollars"`
+	UnpricedCalls    int64                `json:"unpriced_calls,omitempty"`
 	ChangedPaths     []string             `json:"changed_paths"`
 	Verification     EnvelopeVerification `json:"verification"`
 	Error            *Error               `json:"error,omitempty"`

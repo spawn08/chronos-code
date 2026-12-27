@@ -132,6 +132,18 @@ func (o *Orchestrator) observeOperationalCompletion(initial ExecutionResult, sou
 	return out
 }
 
+// RunningTools returns the same session-scoped progress lines shown to the
+// model, including subagents that have yielded a run ID to their caller.
+func (o *Orchestrator) RunningTools(ctx context.Context) []string {
+	if o.toolSupervisor == nil {
+		return nil
+	}
+	if storage.SessionFromContext(ctx) == "" {
+		ctx = storage.WithSession(ctx, o.CurrentSessionID())
+	}
+	return o.toolSupervisor.Running(ctx)
+}
+
 // OperationalState returns a bounded immutable snapshot. VCS paths come from
 // git status and are intentionally distinct from the edit checkpoint journal.
 func (o *Orchestrator) OperationalState(ctx context.Context) OperationalSnapshot {

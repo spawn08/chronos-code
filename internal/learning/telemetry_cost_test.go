@@ -19,12 +19,19 @@ func TestTelemetryRecordsCacheTokensAndCost(t *testing.T) {
 		name         string
 		model        string
 		usage        model.Usage
+		failed       bool
 		wantUnpriced int
 	}{
 		{
 			name:  "priced anthropic call with cache",
 			model: "claude-sonnet-5-5",
 			usage: model.Usage{PromptTokens: 400, CompletionTokens: 1000, CacheReadTokens: 100000, CacheCreationTokens: 20000},
+		},
+		{
+			name:   "interrupted but billed",
+			model:  "gpt-4o",
+			usage:  model.Usage{PromptTokens: 1000, CacheReadTokens: 800, CacheReadInPrompt: true, CompletionTokens: 20},
+			failed: true,
 		},
 		{
 			name:         "unknown model is unpriced, not free",
@@ -46,6 +53,9 @@ func TestTelemetryRecordsCacheTokensAndCost(t *testing.T) {
 			// As in production: the response carries no model; the request does.
 			evt.Input = &model.ChatRequest{Model: tt.model}
 			evt.Output = &model.ChatResponse{Usage: tt.usage}
+			if tt.failed {
+				evt.Error = context.Canceled
+			}
 			if err := recorder.After(ctx, evt); err != nil {
 				t.Fatalf("After: %v", err)
 			}
@@ -116,5 +126,21 @@ func TestMigrateUpgradesVersionOneDatabase(t *testing.T) {
 	}
 	if input != 7 || cacheRead != 0 {
 		t.Errorf("migrated row = %d/%d, want 7/0", input, cacheRead)
+	}
+}
+
+func TestTelemetryKeepsSettledChargeAcrossPriceChanges(t *testing.T) {
+	for _, delta := range []budget.SessionCost{
+		{InputTokens: 5, OutputTokens: 10, CacheReadTokens: 15, CacheCreationTokens: 20, SpentMicrodollars: 123},
+		{InputTokens: 5, OutputTokens: 10, CacheReadTokens: 15, CacheCreationTokens: 20, UnpricedCalls: 1},
+	} {
+		evt := &hooks.Event{Type: hooks.EventModelCallAfter, Input: &model.ChatRequest{Model: "gpt-4o"},
+			Output:   &model.ChatResponse{Usage: model.Usage{PromptTokens: 40, CacheReadInPrompt: true, CacheReadTokens: 15, CacheCreationTokens: 20, CompletionTokens: 10}},
+			Metadata: map[string]any{budget.SettledCostKey: delta}}
+		var got telemetryEvent
+		got.recordUsage(evt)
+		if got.costMicros != int64(delta.SpentMicrodollars) || got.unpriced != (delta.UnpricedCalls > 0) || got.inputTokens != 5 || got.cacheRead != 15 || got.cacheWrite != 20 || got.outputTokens != 10 {
+			t.Fatalf("telemetry = %+v, want settlement %+v", got, delta)
+		}
 	}
 }

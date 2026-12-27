@@ -89,6 +89,8 @@ Run the check yourself inside Chronos Code. The `!` runs a command in the worksp
 
 Check that the tests ran with **zero failures**. If the shell tool is blocked, run `node --test shipping.test.cjs` in your terminal.
 
+Open `/preview shipping.cjs:1` to review the source. Close it with `Esc`. For a longer run, try `/bg node --test shipping.test.cjs` and then `/jobs`. Compare `/context` (request space) with `/usage` (session totals). See [Using the terminal](./using-chronos-code#background-jobs) for retrieving output or stopping a job.
+
 Press `Ctrl+C` to interrupt an agent turn. When idle, type `/quit` to exit. Your edits stay on disk.
 
 ## 5. (Optional) Add project settings

@@ -60,7 +60,7 @@ func immediateUICommand(line string) bool {
 		return false
 	}
 	switch strings.ToLower(fields[0]) {
-	case "/copy", "/preview", "/mouse", "/perf", "/help", "/h", "/quit", "/exit", "/q", "/inspect", "/diff":
+	case "/copy", "/preview", "/mouse", "/perf", "/help", "/h", "/quit", "/exit", "/q", "/inspect", "/diff", "/jobs":
 		return true
 	case "/session":
 		return len(fields) == 2 && strings.EqualFold(fields[1], "list")
@@ -86,6 +86,11 @@ Commands:
   /inspect [context|changes|operational]
                      Browse full tool inputs/results and captured edits; Esc closes
   /diff              Inspect current workspace diff (tracked and untracked)
+  /bg <command>      Start a workspace command in the background
+  /jobs              List session shells and active subagents, even while busy
+  /jobs output <id>  Preview shell output or collect a background report
+  /jobs send <id> <message>  Queue guidance for a running specialist
+  /jobs stop <id>    Request cancellation by full shell or run ID
   /status            Show immutable operational state and VCS changes
   /task retry|resume Continue an eligible stopped task without replaying its request
   /resume [id]       Resume the latest (or given) session
@@ -103,8 +108,8 @@ Commands:
   /mcp connect <name>
                      Approve and connect a discovered MCP server for this session
   /<skill> <task>    Run a task with an explicitly selected skill
-  /subagent <name> <task>
-                     Run a registered subagent in an isolated context
+  /subagent [--fork] <name> <task>
+                     Run a specialist; --fork shares recent chat text
   /subagent {JSON}   Run a dynamic subagent (task, system_prompt, tools)
   /budget            Show token budget status
   /workspace         Show detected workspace info
@@ -116,7 +121,7 @@ Commands:
   /copy visible      Copy the currently visible transcript
   /copy all          Copy the full conversation transcript
   /copy code [n]     Copy the last (or nth) fenced code block
-  /preview <path>    Render a workspace document; click a document link to open it
+  /preview <target>  Open a workspace file[:line] or an HTTP(S) address
   /preview           Close the document preview
   /mouse             Opt out of wheel scrolling so unshifted drag-select works
   /clear             Start a new session and clear the screen

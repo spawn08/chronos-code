@@ -98,7 +98,7 @@ func TestCatalogContextLimitsAndPickerEntries(t *testing.T) {
 	catalog := parsedFixture(t)
 	limits := catalog.contextLimits()
 	for id, want := range map[string]int{"gpt-5": 272_000, "claude-sonnet-5": 1_000_000, "gemini-9-pro": 1_048_576} {
-		if got := limits[id]; got != want {
+		if got := limits[id].Input; got != want {
 			t.Errorf("contextLimits[%q] = %d, want %d", id, got, want)
 		}
 	}
@@ -296,5 +296,21 @@ func TestInitReportsCorruptCacheAndRefreshesIt(t *testing.T) {
 	}
 	if _, _, err := Load(path); err != nil {
 		t.Errorf("corrupt cache not replaced: %v", err)
+	}
+}
+
+func TestOfflineContextWindowsAndLiveOverride(t *testing.T) {
+	resetGlobals(t)
+	if _, err := Init(t.Context(), Options{CachePath: CachePath(t.TempDir())}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"claude-opus-5-6", "claude-sonnet-5-6", "global.anthropic.claude-opus-5-6"} {
+		if got := model.ContextLimit(id, 0); got != 1_000_000 {
+			t.Errorf("%s: window %d", id, got)
+		}
+	}
+	Apply(Catalog{"anthropic": {Models: map[string]Model{"claude-opus-5-6": {Limit: Limit{Context: 32000, Input: 24000, Output: 8000}}}}})
+	if got := model.ContextLimit("global.anthropic.claude-opus-5-6", 0); got != 24000 {
+		t.Errorf("catalog did not override offline fallback: %d", got)
 	}
 }

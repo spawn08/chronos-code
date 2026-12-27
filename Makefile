@@ -6,9 +6,11 @@ VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo "de
 COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 BUILD_DATE := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 
-# Limit inlining in selected harness packages to meet the binary size gate.
-# Provider, parser, and storage dependencies keep default optimizations.
-CLI_FLAGS := $(foreach pkg,cli eval tui orchestrator,-gcflags=$(MODULE)/internal/$(pkg)=-l)
+# Keep inlining on the interactive, orchestration and parser hot paths. Bound
+# code growth in command setup and the optional provider/storage SDKs instead.
+CLI_FLAGS := $(foreach pkg,cli eval,-gcflags=$(MODULE)/internal/$(pkg)=-l) \
+	-gcflags=github.com/aws/...=-l -gcflags=github.com/jackc/...=-l \
+	-gcflags=github.com/spawn08/chronos/sdk/...=-l
 LDFLAGS  := -s -w \
 	-X '$(MODULE)/internal/cli.Version=$(VERSION)' \
 	-X '$(MODULE)/internal/cli.Commit=$(COMMIT)' \
@@ -27,7 +29,7 @@ CORE_TAGS := core $(PARSER_TAGS)
 
 SIZE_LIMIT  := 58720256
 
-.PHONY: build build-core build-full build-release grammar-tags release-compiler-flags test lint size-check size-check-core fmt vet tidy clean install install-core eval eval-edges eval-tasks-validate eval-fixture eval-live eval-runtime-test bench-index
+.PHONY: build build-core build-slim build-full build-release grammar-tags release-compiler-flags test lint size-check size-check-core fmt vet tidy clean install install-core eval eval-edges eval-tasks-validate eval-fixture eval-live eval-runtime-test bench-index
 
 build: build-full
 
@@ -38,6 +40,11 @@ build-full:
 build-core:
 	@mkdir -p $(BIN_DIR)
 	CGO_ENABLED=0 go build $(CLI_FLAGS) -tags "$(CORE_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-core ./cmd/chronos-code
+
+# Opt-in Go-focused build: keep the native Go indexer, skip packaged parsers.
+build-slim:
+	@mkdir -p $(BIN_DIR)
+	CGO_ENABLED=0 go build $(CLI_FLAGS) -tags "core slim" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-slim ./cmd/chronos-code
 
 build-release:
 	@mkdir -p $(BIN_DIR)

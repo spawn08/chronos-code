@@ -86,7 +86,15 @@ make build          # → bin/chronos-code
 make install        # → $GOPATH/bin
 ```
 
-Every build, including release archives, ships the same parsers (Go plus 17 tree-sitter languages), SQLite sessions and FTS, memory, hooks, and the TUI. CI enforces a 56 MiB size limit on the binary.
+Choose a build for your workspace. All three include SQLite sessions, memory, hooks and the TUI.
+
+| Command | Output | Language support |
+|---|---|---|
+| `make build` | `bin/chronos-code` | Native Go, packaged syntax parsers and LSP |
+| `make build-core` | `bin/chronos-code-core` | Native Go and packaged syntax parsers, no LSP |
+| `make build-slim` | `bin/chronos-code-slim` | Native Go and file discovery; no packaged syntax parsers or LSP |
+
+Use the standard build for cross-language symbol navigation. Changing parser profiles invalidates cached syntax evidence.
 
 Optional build tags:
 
@@ -279,6 +287,8 @@ Restart after changing these. `memory.enabled: false` disables agent note storag
 
 ## Interactive TUI
 
+Start with the [terminal workflow](docs/docs/using-chronos-code.md). Click a workspace path to inspect it beside the conversation or an HTTP(S) address to open your browser. Drag to select text instead.
+
 | Command | Effect |
 |---|---|
 | `/login` · `Ctrl+L` | Claude Code / enterprise reuse, Codex/ChatGPT, API keys, OAuth |
@@ -286,6 +296,13 @@ Restart after changing these. `memory.enabled: false` disables agent note storag
 | `/model` | Pick a model (Tab to autocomplete) |
 | `/think` | Toggle native thinking |
 | `/context` | Context sources, counts, budgets, and omission reasons (never memory bodies or secrets) |
+| `/preview <file:line>` | Jump to a source line. Press `Esc` to close the preview. |
+| `/subagent [--fork] <role> <task>` | Run a configured specialist; optionally share recent chat excerpts |
+| `/bg <command>` · `/jobs` | Start a workspace command in the background or list active jobs |
+| `/jobs output <id>` · `/jobs stop <id>` | Read output or request cancellation |
+| `/jobs send <id> <message>` | Queue guidance for a running specialist |
+| `/usage` | View spend and cache reuse. Session notices default to $25 intervals. |
+| `/memory` | Review durable user and project notes |
 | `/resume` | Continue the latest session (`--resume <id>` from the CLI) |
 | `/session` · `/session list` | Show the full session ID and resume command, or browse saved sessions |
 | `/compact` | Summarize history |

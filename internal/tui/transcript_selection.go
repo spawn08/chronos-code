@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -16,11 +15,19 @@ var transcriptWord = regexp.MustCompile(`[\pL\pN\pM_./~:@%+=-]+`)
 
 type transcriptCell struct{ row, col int }
 
+type selectionView interface {
+	Width() int
+	Height() int
+	YOffset() int
+	SetYOffset(int)
+	GetContent() string
+}
+
 type transcriptSelection struct {
-	viewport       *viewport.Model
+	viewport       selectionView
 	wraps          map[int]string
 	promptRows     map[int]bool
-	source         string
+	rows           []string
 	anchor, end    transcriptCell
 	pressed        transcriptCell
 	pressTime      time.Time
@@ -44,7 +51,7 @@ func (s transcriptSelection) text() string {
 	if !ok {
 		return ""
 	}
-	lines := strings.Split(s.source, "\n")
+	lines := s.rows
 	var out []string
 	for i := first.row; i <= last.row && i < len(lines); i++ {
 		line := strings.TrimRight(ansi.Strip(lines[i]), " \t")
@@ -93,7 +100,7 @@ func transcriptGutterWidth(line string) int {
 
 // Use exactly the same row boundaries as View. Workspace and overlay chrome
 // are never part of a transcript selection.
-func (m *appModel) selectionViewport() (*viewport.Model, int) {
+func (m *appModel) selectionViewport() (selectionView, int) {
 	if !m.ready || !m.mouseCapture || m.bottomModal || m.approval != nil || m.picker != nil || m.wizard != nil || m.searching {
 		return nil, 0
 	}
@@ -112,23 +119,26 @@ func (m *appModel) pressTranscript(row, col int) {
 		m.selection = transcriptSelection{}
 		return
 	}
-	source := v.GetContent()
+	rows := m.viewport.rows
+	if v != &m.viewport {
+		rows = m.inspection.rows
+	}
 	at := transcriptCell{v.YOffset() + row - top, col}
-	if at.row >= strings.Count(source, "\n")+1 {
+	if at.row >= len(rows) {
 		m.selection = transcriptSelection{}
 		return
 	}
 	now := time.Now()
 	prev := m.selection
-	m.selection = transcriptSelection{viewport: v, source: source, anchor: at, end: at, pressed: at, pressTime: now, dragging: true}
+	m.selection = transcriptSelection{viewport: v, rows: rows, anchor: at, end: at, pressed: at, pressTime: now, dragging: true}
 	if v == &m.viewport {
 		m.selection.wraps = m.transcriptWraps
 		m.selection.promptRows = m.transcriptPrompts
 	}
-	if prev.viewport != v || prev.source != source || prev.pressed != at || now.Sub(prev.pressTime) >= 400*time.Millisecond {
+	if prev.viewport != v || !m.selectionSourceValid(v, prev) || prev.pressed != at || now.Sub(prev.pressTime) >= 400*time.Millisecond {
 		return
 	}
-	line := ansi.Strip(strings.Split(source, "\n")[at.row])
+	line := ansi.Strip(rows[at.row])
 	for _, span := range transcriptWord.FindAllStringIndex(line, -1) {
 		start, end := ansi.StringWidth(line[:span[0]]), ansi.StringWidth(line[:span[1]])
 		if start <= col && col < end {
@@ -138,10 +148,10 @@ func (m *appModel) pressTranscript(row, col int) {
 	}
 }
 
-func (m *appModel) selectionSourceValid(v *viewport.Model, s transcriptSelection) bool {
+func (m *appModel) selectionSourceValid(v selectionView, s transcriptSelection) bool {
 	// Main viewport replacements invalidate the snapshot at the write site.
 	// GetContent joins every line, so don't use it on the mouse/frame path.
-	return v == &m.viewport || v.GetContent() == s.source
+	return v == &m.viewport || (m.inspection != nil && len(s.rows) > 0 && len(m.inspection.rows) > 0 && &s.rows[0] == &m.inspection.rows[0])
 }
 
 func (m *appModel) dragTranscript(row, col int) {
@@ -169,7 +179,7 @@ func (m *appModel) dragTranscript(row, col int) {
 	s.end = transcriptPosition(v, top, row, col)
 }
 
-func transcriptPosition(v *viewport.Model, top, row, col int) transcriptCell {
+func transcriptPosition(v selectionView, top, row, col int) transcriptCell {
 	return transcriptCell{v.YOffset() + min(max(row-top, 0), v.Height()-1), min(max(col, 0), v.Width()-1)}
 }
 

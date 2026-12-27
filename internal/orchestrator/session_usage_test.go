@@ -118,6 +118,7 @@ func TestSessionUsageDistinguishesAbsentAndReportedUsage(t *testing.T) {
 	}{
 		{name: "canceled before provider"},
 		{name: "missing report", attempts: 1, response: &model.ChatResponse{}, incomplete: true},
+		{name: "cache convention without report", attempts: 1, response: &model.ChatResponse{Usage: model.Usage{CacheReadInPrompt: true}}, incomplete: true},
 		{name: "reported zero", attempts: 1, response: &model.ChatResponse{UsageKnown: true}},
 		{name: "failed but billed", attempts: 1, response: &model.ChatResponse{Usage: model.Usage{PromptTokens: 100, CompletionTokens: 20}}, failed: true, incomplete: true, spent: 400},
 		{name: "retry then success", attempts: 2, response: &model.ChatResponse{Usage: model.Usage{CompletionTokens: 20}}, incomplete: true, spent: 200},

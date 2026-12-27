@@ -74,6 +74,16 @@ func (p ModelPrice) ratesFor(promptTokens int) Rates {
 	return rates
 }
 
+// ReportedUsage distinguishes an explicit zero from an omitted usage report.
+// Providers may set the cache convention even when no counts were returned.
+func ReportedUsage(resp *model.ChatResponse) bool {
+	if resp == nil {
+		return false
+	}
+	u := resp.Usage
+	return resp.UsageKnown || u.PromptTokens != 0 || u.CompletionTokens != 0 || u.CacheReadTokens != 0 || u.CacheCreationTokens != 0
+}
+
 // SessionCost is an atomic snapshot of one session's reconciled usage and
 // outstanding pre-call reservations. UnpricedCalls counts completed calls
 // whose model had no price entry: their tokens are included but their cost
@@ -230,41 +240,51 @@ func (t *Tracker) Reconcile(id ReservationID, inputTokens, outputTokens int) err
 // ReconcileUsage replaces an outstanding reservation with the call's actual
 // usage at the reserved model's per-tier cache read and write rates.
 func (t *Tracker) ReconcileUsage(id ReservationID, usage model.Usage) error {
+	_, err := t.SettleUsage(id, usage)
+	return err
+}
+
+// SettledCostKey carries the exact per-call SessionCost to downstream hooks.
+const SettledCostKey = "chronos_code.settled_cost"
+
+// SettleUsage reconciles a reservation and returns the delta for persistence.
+func (t *Tracker) SettleUsage(id ReservationID, usage model.Usage) (SessionCost, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	reserved, ok := t.reservations[id]
 	if !ok {
-		return fmt.Errorf("%w: %d", ErrUnknownReservation, id)
+		return SessionCost{}, fmt.Errorf("%w: %d", ErrUnknownReservation, id)
 	}
 	actual, err := reserved.price.IncurredCost(usage)
 	if err != nil {
-		return err
+		return SessionCost{}, err
 	}
-	current := t.costs[reserved.sessionID]
-	current.ReservedMicrodollars -= reserved.cost
-	current.SpentMicrodollars += actual
-	current.InputTokens += int64(usage.UncachedPromptTokens())
-	current.OutputTokens += int64(usage.CompletionTokens)
-	current.CacheReadTokens += int64(usage.CacheReadTokens)
-	current.CacheCreationTokens += int64(usage.CacheCreationTokens)
-	t.costs[reserved.sessionID] = current
 	delete(t.reservations, id)
-	return nil
+	return t.recordLocked(reserved.sessionID, usage, SessionCost{SpentMicrodollars: actual}, reserved.cost), nil
 }
 
-// RecordUnpriced accounts a completed call whose model has no price entry:
-// its tokens are added and UnpricedCalls is incremented so reporting can say
-// the session cost is incomplete instead of silently under-reporting it.
-func (t *Tracker) RecordUnpriced(sessionID string, usage model.Usage) {
+// RecordUnpriced accounts a completed call whose model has no price entry.
+func (t *Tracker) RecordUnpriced(sessionID string, usage model.Usage) SessionCost {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	current := t.costs[sessionID]
-	current.InputTokens += int64(max(usage.UncachedPromptTokens(), 0))
-	current.OutputTokens += int64(max(usage.CompletionTokens, 0))
-	current.CacheReadTokens += int64(max(usage.CacheReadTokens, 0))
-	current.CacheCreationTokens += int64(max(usage.CacheCreationTokens, 0))
-	current.UnpricedCalls++
-	t.costs[sessionID] = current
+	return t.recordLocked(sessionID, usage, SessionCost{UnpricedCalls: 1}, 0)
+}
+
+func (t *Tracker) recordLocked(id string, usage model.Usage, delta SessionCost, released Microdollars) SessionCost {
+	delta.InputTokens = int64(max(usage.UncachedPromptTokens(), 0))
+	delta.OutputTokens = int64(max(usage.CompletionTokens, 0))
+	delta.CacheReadTokens = int64(max(usage.CacheReadTokens, 0))
+	delta.CacheCreationTokens = int64(max(usage.CacheCreationTokens, 0))
+	current := t.costs[id]
+	current.ReservedMicrodollars -= released
+	current.SpentMicrodollars += delta.SpentMicrodollars
+	current.InputTokens += delta.InputTokens
+	current.OutputTokens += delta.OutputTokens
+	current.CacheReadTokens += delta.CacheReadTokens
+	current.CacheCreationTokens += delta.CacheCreationTokens
+	current.UnpricedCalls += delta.UnpricedCalls
+	t.costs[id] = current
+	return delta
 }
 
 // Cost returns an atomic cost and usage snapshot for sessionID.

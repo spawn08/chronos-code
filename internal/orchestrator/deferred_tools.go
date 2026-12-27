@@ -96,7 +96,7 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 			if err != nil {
 				return nil, err
 			}
-			definitions := a.Tools.List()
+			var definitions []*tool.Definition
 			if name != "" {
 				def, exists := a.Tools.Get(name)
 				if !exists {
@@ -108,7 +108,11 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 				if def.Permission == tool.PermDeny || def.Handler == nil {
 					return nil, fmt.Errorf("tool %q unavailable", name)
 				}
+				definitions = []*tool.Definition{def}
+			} else {
+				definitions = a.Tools.List()
 			}
+			query = strings.ToLower(query)
 			knownNamespace := namespace == ""
 			matches := make([]map[string]any, 0)
 			truncated := false
@@ -120,10 +124,10 @@ func (o *Orchestrator) installDeferredTools(a *agent.Agent) {
 					continue
 				}
 				knownNamespace = true
-				if def.Permission == tool.PermDeny || def.Handler == nil || (name != "" && def.Name != name) {
+				if def.Permission == tool.PermDeny || def.Handler == nil {
 					continue
 				}
-				if query != "" && !strings.Contains(strings.ToLower(def.Name+" "+def.Description), strings.ToLower(query)) {
+				if query != "" && !strings.Contains(strings.ToLower(def.Name+" "+def.Description), query) {
 					continue
 				}
 				if len(matches) == deferredSchemaLimit {

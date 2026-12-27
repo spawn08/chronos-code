@@ -43,3 +43,31 @@ func TestUSDCapChangesPreserveSpendAndReservations(t *testing.T) {
 		t.Fatalf("cost = %+v", got)
 	}
 }
+
+func TestSettlementReturnsOnlyThisCallAtAdmissionRates(t *testing.T) {
+	tr := NewTracker(0, 0)
+	prior := tr.RecordUnpriced("s", model.Usage{PromptTokens: 100, CacheReadTokens: 80, CacheReadInPrompt: true})
+	if prior != (SessionCost{InputTokens: 20, CacheReadTokens: 80, UnpricedCalls: 1}) {
+		t.Fatalf("unpriced delta: %+v", prior)
+	}
+	const name = "claude-sonnet-4-6"
+	id, err := tr.Reserve("s", name, 2000, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := NewModelPrice(USDRates{Input: 1, Output: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetCatalogPrices(map[string]ModelPrice{name: updated})
+	t.Cleanup(func() { SetCatalogPrices(nil) })
+	// Equivalent to 200 uncached, 800 read, 600 short and 400 long writes.
+	delta, err := tr.SettleUsage(id, model.Usage{PromptTokens: 2000, CacheReadInPrompt: true, CacheReadTokens: 800, CacheCreationTokens: 1000, CacheCreation1hTokens: 400, CompletionTokens: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SessionCost{InputTokens: 200, CacheReadTokens: 800, CacheCreationTokens: 1000, OutputTokens: 10, SpentMicrodollars: 600 + 240 + 2250 + 2400 + 150}
+	if delta != want {
+		t.Fatalf("settled delta = %+v, want %+v", delta, want)
+	}
+}

@@ -490,11 +490,19 @@ func eventFingerprint(value any) (string, error) {
 // matches the cost the TUI reports. A model without a price entry is counted
 // as unpriced rather than recorded as free.
 func (e *telemetryEvent) recordUsage(evt *hooks.Event) {
-	if evt.Error != nil {
+	if evt.Type != hooks.EventModelCallAfter {
 		return
 	}
-	response, ok := evt.Output.(*model.ChatResponse)
-	if !ok || response == nil {
+	// The catalog can change in flight. Prefer the session's pinned charge;
+	// standalone telemetry recorders still price the provider report below.
+	if delta, ok := evt.Metadata[budget.SettledCostKey].(budget.SessionCost); ok {
+		e.inputTokens, e.outputTokens = int(delta.InputTokens), int(delta.OutputTokens)
+		e.cacheRead, e.cacheWrite = int(delta.CacheReadTokens), int(delta.CacheCreationTokens)
+		e.costMicros, e.unpriced = int64(delta.SpentMicrodollars), delta.UnpricedCalls > 0
+		return
+	}
+	response, _ := evt.Output.(*model.ChatResponse)
+	if !budget.ReportedUsage(response) {
 		return
 	}
 	u := response.Usage
@@ -502,9 +510,6 @@ func (e *telemetryEvent) recordUsage(evt *hooks.Event) {
 	e.outputTokens = u.CompletionTokens
 	e.cacheRead = u.CacheReadTokens
 	e.cacheWrite = u.CacheCreationTokens
-	if e.inputTokens+e.outputTokens+e.cacheRead+e.cacheWrite == 0 {
-		return
-	}
 	price, err := budget.PriceForModel(eventModel(evt, response))
 	if err != nil {
 		e.unpriced = true

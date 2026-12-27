@@ -459,11 +459,12 @@ func TestLSPHelperProcess(t *testing.T) {
 		var after *jsonrpcResponse
 		for !canceled || after == nil {
 			msg := fakeRead(t, r)
-			if msg.Method == "$/cancelRequest" {
+			switch msg.Method {
+			case "$/cancelRequest":
 				canceled = true
-			} else if msg.Method == "after-cancel" {
+			case "after-cancel":
 				after = msg
-			} else {
+			default:
 				t.Fatalf("unexpected method %q", msg.Method)
 			}
 		}

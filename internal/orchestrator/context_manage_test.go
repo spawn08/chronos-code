@@ -82,3 +82,25 @@ func TestAgentContextProjectionAndRecovery(t *testing.T) {
 		t.Fatal("original history was mutated")
 	}
 }
+
+func TestContextEditsRequirePairedResultsInSameBatch(t *testing.T) {
+	ctx := storage.WithSession(t.Context(), "paired")
+	large := strings.Repeat("x", 3000)
+	messages := []model.Message{
+		{Role: model.RoleAssistant, ToolCalls: []model.ToolCall{{ID: "duplicate", Name: "shell"}, {ID: "good", Name: "file_read"}, {ID: "wrong", Name: "file_read"}, {ID: "late", Name: "shell"}}},
+		{Role: model.RoleTool, ToolCallID: "duplicate", Content: "short"},
+		{Role: model.RoleTool, ToolCallID: "good", Content: large},
+		{Role: model.RoleTool, ToolCallID: "duplicate", Content: large},
+		{Role: model.RoleTool, ToolCallID: "wrong", Name: "file_write", Content: large},
+		{Role: model.RoleUser, Content: "new turn"},
+		{Role: model.RoleTool, ToolCallID: "late", Content: large},
+	}
+	for i := range 3 {
+		messages = append(messages, guardToolRound(i, 1000)...)
+	}
+	var edits contextEdits
+	edits.project(ctx, pipelineAgent(t).Storage.(storage.SessionFileStore), messages)
+	if len(edits.candidates) != 1 || edits.candidates[0].ToolCallID != "good" || edits.bytes != len(large) {
+		t.Fatalf("got %d candidates, %d bytes; want only the paired read", len(edits.candidates), edits.bytes)
+	}
+}

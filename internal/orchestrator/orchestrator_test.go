@@ -636,7 +636,7 @@ func TestBudgetReconcilesSuccessfulCallOnce(t *testing.T) {
 		},
 	}
 	orch := newBudgetTestOrchestrator(provider)
-	orch.SetUSDCap(1_000)
+	orch.SetUSDCap(10_000)
 
 	if _, err := orch.Chat(context.Background(), "hello"); err != nil {
 		t.Fatalf("Chat() error = %v", err)
@@ -653,7 +653,7 @@ func TestBudgetReconcilesSuccessfulCallOnce(t *testing.T) {
 func TestBudgetFailedCallReleasesReservation(t *testing.T) {
 	provider := &budgetTestProvider{modelID: "claude-haiku-4-5", err: errors.New("provider failed")}
 	orch := newBudgetTestOrchestrator(provider)
-	orch.SetUSDCap(1_000)
+	orch.SetUSDCap(10_000)
 
 	if _, err := orch.Chat(context.Background(), "hello"); err == nil {
 		t.Fatal("Chat() error = nil, want provider failure")

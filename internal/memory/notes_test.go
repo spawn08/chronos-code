@@ -104,3 +104,23 @@ func TestNoteBoundsAndEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNoteNearFull(t *testing.T) {
+	for _, tc := range []struct {
+		text  string
+		lines int
+		full  bool
+	}{
+		{"", 0, false},
+		{strings.Repeat("界", 384), 1, false}, // 1152 UTF-8 bytes
+		{strings.Repeat("界", 384) + "!", 1, true},
+		{strings.Repeat("- x\n", 30), 30, false},
+		{strings.Repeat("- x\n", 30) + "- y", 31, true},
+		{strings.Repeat("- x\n", MaxNoteLines), MaxNoteLines, true},
+	} {
+		n := Note{Markdown: tc.text}
+		if n.Lines() != tc.lines || n.NearFull() != tc.full || n.validate() != nil {
+			t.Errorf("%d bytes: lines=%d near full=%v, want %d, %v", len(tc.text), n.Lines(), n.NearFull(), tc.lines, tc.full)
+		}
+	}
+}

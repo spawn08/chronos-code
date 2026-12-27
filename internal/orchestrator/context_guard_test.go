@@ -12,6 +12,7 @@ import (
 
 	"github.com/spawn08/chronos-code/internal/apierror"
 	"github.com/spawn08/chronos-code/internal/modelinfo"
+	"github.com/spawn08/chronos-code/internal/modelsdev"
 	"github.com/spawn08/chronos/engine/hooks"
 	"github.com/spawn08/chronos/engine/model"
 )
@@ -298,6 +299,8 @@ func TestContextGuardEffectiveKnownAndUnknownLimits(t *testing.T) {
 		{"gpt-4", 8192, 8192},
 		{"gpt-4", 0, 8192},
 		{"gpt-5-mini", 0, 400000},
+		{"claude-sonnet-5-6", 0, 1_000_000},
+		{"global.anthropic.claude-opus-5-6", 128000, 128000},
 		{"gpt-5-nano", 128000, 128000},
 		{"custom-deployment", 128000, 128000},
 		{"custom-deployment", 4096, 4096},
@@ -540,5 +543,94 @@ func TestCapResultPreservesReferencesAndSmallValues(t *testing.T) {
 	}
 	if got := capResult("bad\xff").(string); !utf8.ValidString(got) {
 		t.Fatal("small invalid UTF8 was not normalized")
+	}
+}
+
+func TestGuardCountsConversationFramingOnce(t *testing.T) {
+	counter := guardTokenCounter{model.NewTokenCounter("gpt-4")}
+	msgs := []model.Message{
+		{Role: model.RoleSystem, Content: "[Repository context] first"},
+		{Role: model.RoleSystem, Content: "[Repository context] second"},
+		{Role: model.RoleUser, Content: "task"},
+	}
+	// Removing just the first message leaves us one token over budget.
+	trimmed, dropped := trimMessages(counter, msgs, 2, counter.CountTokens(msgs[1:])-1)
+	if len(dropped) != 2 || !reflect.DeepEqual(trimmed, msgs[2:]) {
+		t.Fatalf("insufficient trim: %v", dropped)
+	}
+	evt := &hooks.Event{Type: hooks.EventModelCallBefore, Input: &model.ChatRequest{Messages: msgs}}
+	if err := newContextGuardHook("gpt-4", 0).Before(t.Context(), evt); err != nil {
+		t.Fatal(err)
+	}
+	budget := evt.Metadata[guardBudgetMetadataKey].(map[string]any)
+	if want := counter.CountTokens(msgs) - counter.CountTokens(msgs[2:]); budget["pinned_tokens"] != want {
+		t.Fatalf("pinned tokens = %v, want %d", budget["pinned_tokens"], want)
+	}
+}
+
+func TestGuardRetainsStandingGuidanceWithinHardBudget(t *testing.T) {
+	docs := model.Message{Role: model.RoleSystem, Content: "<project_instructions>" + strings.Repeat(" rule", 200)}
+	req := &model.ChatRequest{Messages: []model.Message{docs, {Role: model.RoleUser, Content: "prior"},
+		{Role: model.RoleAssistant, Content: strings.Repeat(" work", 500)},
+		{Role: model.RoleUser, Content: strings.Repeat(" task", 550)}}}
+	guard := newContextGuardHook("gpt-4", 0, contextGuardOptions{ContextLimit: 1000})
+	if err := guard.Before(t.Context(), &hooks.Event{Type: hooks.EventModelCallBefore, Input: req}); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Messages) != 2 || req.Messages[0].Content != docs.Content {
+		t.Fatal("dropped instructions for optional cache headroom")
+	}
+}
+
+func TestGuardCatalogInputIsNotReducedByOutputTwice(t *testing.T) {
+	const id = "fixture-split-limit"
+	modelsdev.Apply(modelsdev.Catalog{"openai": {Models: map[string]modelsdev.Model{
+		id: {Limit: modelsdev.Limit{Context: 10000, Input: 6000, Output: 2000}},
+	}}})
+	t.Cleanup(func() { modelsdev.Apply(nil) })
+	summary := &model.ChatRequest{Model: id, Messages: []model.Message{{Role: model.RoleSystem, Content: "You are a conversation summarizer."}}}
+	if err := newContextGuardHook(id, 0).Before(t.Context(), &hooks.Event{Type: hooks.EventModelCallBefore, Input: summary}); err != nil || summary.MaxTokens != 2000 {
+		t.Fatalf("summary output=%d err=%v", summary.MaxTokens, err)
+	}
+	for _, tc := range []struct{ configured, budget int }{{0, 6000}, {7500, 5500}} {
+		guard := newContextGuardHook("other", 0, contextGuardOptions{ContextLimit: tc.configured})
+		req := &model.ChatRequest{Messages: []model.Message{{Role: model.RoleUser, Content: strings.Repeat(" task", tc.budget-7)}}}
+		evt := &hooks.Event{Type: hooks.EventModelCallBefore, Input: req, Metadata: map[string]any{"provider": &guardTestProvider{id: id}}}
+		if err := (outputTokensHook{unaryTokens: 4096}).Before(t.Context(), evt); err != nil || req.MaxTokens != 2000 {
+			t.Fatalf("output=%d err=%v", req.MaxTokens, err)
+		}
+		if err := guard.Before(t.Context(), evt); err != nil {
+			t.Fatalf("exact fit: %v", err)
+		}
+		req.Messages[0].Content += " task"
+		var overflow *ContextBudgetOverflowError
+		if err := guard.Before(t.Context(), evt); !errors.As(err, &overflow) || overflow.BudgetTokens != tc.budget {
+			t.Fatalf("one token over %d: %v", tc.budget, err)
+		}
+	}
+}
+
+func TestGuardUsesServedWindowBeforeUnknownDefault(t *testing.T) {
+	guard := newContextGuardHook("local", 0)
+	req := &model.ChatRequest{Messages: []model.Message{{Role: model.RoleUser, Content: strings.Repeat(" task", 10000)}}}
+	evt := &hooks.Event{Type: hooks.EventModelCallBefore, Input: req, Metadata: map[string]any{"provider": servedWindowProvider{outputTokensProvider{name: "ollama", model: "local"}, 32000}}}
+	if err := guard.Before(t.Context(), evt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGuardSizesImagesIndependentlyOfTransport(t *testing.T) {
+	counter := guardTokenCounter{model.NewTokenCounter("gpt-4")}
+	msg := model.Message{Role: model.RoleUser, Content: "inspect"}
+	base := counter.CountTokens([]model.Message{msg})
+	for _, part := range []model.ContentPart{
+		{Type: "image_url", ImageURL: "https://example.invalid/image.jpg"},
+		{Type: "image_url", ImageURL: "data:image/png;base64," + strings.Repeat("aBcD", 20000)},
+		{Type: "input_image", Data: make([]byte, 60000)},
+	} {
+		msg.Parts = []model.ContentPart{part}
+		if got := counter.CountTokens([]model.Message{msg}) - base; got != 1200 {
+			t.Errorf("%s: image tokens=%d, want 1200", part.Type, got)
+		}
 	}
 }

@@ -201,11 +201,11 @@ func (s *toolSupervisor) start(ctx context.Context, name string, args map[string
 		s.mu.Unlock()
 		close(run.done)
 	}()
-	yield := s.yield
+	// Always return the run ID, even if a fast child finished before dispatch returned.
 	if name == "spawn_subagent" {
-		yield = 0
+		return s.report(run), nil
 	}
-	timer := time.NewTimer(yield)
+	timer := time.NewTimer(s.yield)
 	defer timer.Stop()
 	select {
 	case <-run.done:

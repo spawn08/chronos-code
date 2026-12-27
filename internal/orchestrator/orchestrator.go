@@ -901,10 +901,15 @@ func (h budgetHook) Before(ctx context.Context, evt *hooks.Event) error {
 		return err
 	}
 	tracker := h.orchestrator.currentUSDBudget()
-	id, err := tracker.Reserve(sessionID, modelID,
-		tokenCounterForEvent(evt, modelID).CountTokens(req.Messages), req.MaxTokens)
+	if req.MaxTokens == 0 && tracker.HasUSDCap() {
+		req.MaxTokens = cappedOutputTokens
+	}
+	id, err := tracker.Reserve(sessionID, modelID, reservationInputTokens(evt, req, modelID), req.MaxTokens)
 	if err != nil {
 		if errors.Is(err, budget.ErrUnknownModel) && !tracker.HasUSDCap() {
+			if runtime, ok := taskRuntimeFromContext(ctx); ok && runtime.budget.Snapshot().Limits.CostMicrodollars > 0 {
+				return fmt.Errorf("reserve task model cost: %w", err)
+			}
 			if evt.Metadata == nil {
 				evt.Metadata = make(map[string]any)
 			}
@@ -953,9 +958,9 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	}
 	if unpriced, ok := evt.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
 		delete(evt.Metadata, budgetUnpricedMetadataKey)
-		if resp, ok := evt.Output.(*model.ChatResponse); ok && reportedSessionUsage(resp) {
-			unpriced.tracker.RecordUnpriced(unpriced.sessionID, resp.Usage)
-			return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, 0, true)
+		if resp, ok := evt.Output.(*model.ChatResponse); ok && budget.ReportedUsage(resp) {
+			delta := unpriced.tracker.RecordUnpriced(unpriced.sessionID, resp.Usage)
+			return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, delta)
 		}
 		return h.orchestrator.finishUnsuccessfulSessionUsage(ctx, evt)
 	}
@@ -965,21 +970,14 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	}
 	delete(evt.Metadata, budgetReservationMetadataKey)
 	resp, _ := evt.Output.(*model.ChatResponse)
-	if !reportedSessionUsage(resp) {
+	if !budget.ReportedUsage(resp) {
 		return errors.Join(reservation.tracker.ReconcileUsage(reservation.id, model.Usage{}), h.orchestrator.finishUnsuccessfulSessionUsage(ctx, evt))
 	}
-	price, err := reservation.tracker.ReservedPrice(reservation.id)
-	if err != nil {
-		return err
-	}
-	spent, err := price.IncurredCost(resp.Usage)
+	delta, err := reservation.tracker.SettleUsage(reservation.id, resp.Usage)
 	if err != nil {
 		return errors.Join(err, reservation.tracker.ReconcileUsage(reservation.id, model.Usage{}), h.orchestrator.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: true}))
 	}
-	if err := reservation.tracker.ReconcileUsage(reservation.id, resp.Usage); err != nil {
-		return errors.Join(err, h.orchestrator.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: true}))
-	}
-	return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, spent, false)
+	return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, delta)
 }
 
 // Bind IDs up front for tool and broker contexts, but only persist the primary
@@ -2272,7 +2270,6 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 		return result, err
 	}
 	result.Response, result.Verification, result.StopReason, err = o.repairBlocking(ctx, a, sessionID, request, classification, taskRuntime, result.Response)
-	result.Budget = taskRuntime.budget.Snapshot()
 	populateRuntimeResult(&result, taskRuntime)
 	if err != nil {
 		o.recordEpisode(ctx, request.Message, "", err)
@@ -2515,7 +2512,7 @@ func (o *Orchestrator) assessStreamWithRepair(ctx context.Context, stream <-chan
 		complete := func(decision verification.Decision, reason execution.StopReason, err error) {
 			releaseScopedRuleState(storage.WithSession(ctx, sessionID), a)
 			flushHeld()
-			result := ExecutionResult{Verification: decision, Budget: runtime.budget.Snapshot(), StopReason: reason}
+			result := ExecutionResult{Verification: decision, StopReason: reason}
 			populateRuntimeResult(&result, runtime)
 			completed <- ExecutionCompletion{
 				Verification: result.Verification, Budget: result.Budget, StopReason: result.StopReason,
@@ -3882,6 +3879,22 @@ func (o *Orchestrator) RunSubagent(ctx context.Context, args map[string]any) (st
 	if !ok {
 		return "", fmt.Errorf("spawn_subagent returned %T, want result object", result)
 	}
+	// Yielding is a successful dispatch, not a signal to launch a second run.
+	if id, _ := resultMap["tool_run_id"].(string); id != "" && resultMap["tool"] == harness.SpawnToolName {
+		switch resultMap["status"] {
+		case "running":
+			return fmt.Sprintf("Running in background: %s. Check /jobs output %s for the report.", id, id), nil
+		case "completed":
+			if resultMap["error"] != nil {
+				return "", fmt.Errorf("subagent run %s failed: %v", id, resultMap["error"])
+			}
+			if nested, ok := resultMap["result"].(map[string]any); ok {
+				resultMap = nested
+			}
+		default:
+			return "", fmt.Errorf("subagent run %s: %v; inspect the original run before retrying", id, resultMap["status"])
+		}
+	}
 	text, ok := resultMap["result"].(string)
 	if !ok {
 		return "", fmt.Errorf("spawn_subagent result is not text")
@@ -4001,6 +4014,14 @@ func (o *Orchestrator) BudgetStatusLine() string {
 // less than or equal to zero is unlimited. Configure it before issuing calls.
 func (o *Orchestrator) SetUSDCap(cap budget.Microdollars) {
 	o.currentUSDBudget().SetUSDCap(cap)
+}
+
+// CostNoticeInterval returns the display interval, independent of any spending cap.
+func (o *Orchestrator) CostNoticeInterval() budget.Microdollars {
+	if o.cfg == nil {
+		return 0
+	}
+	return budget.Microdollars(math.Round(o.cfg.Session.CostNoticeUSD * 1_000_000))
 }
 
 // SessionCost returns model usage and USD cost for the active session.

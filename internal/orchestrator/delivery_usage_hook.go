@@ -15,6 +15,23 @@ import (
 	"github.com/spawn08/chronos-code/internal/execution"
 )
 
+// Never reserve zero output for an otherwise unbounded, cost-capped request.
+const cappedOutputTokens = 1024
+
+// Recount the final messages (including attachments and tool call IDs), but
+// reuse the schema size and provider calibration from request preflight.
+func reservationInputTokens(event *hooks.Event, request *model.ChatRequest, modelID string) int {
+	counter := guardTokenCounter{tokenCounterForEvent(event, modelID)}
+	guard, _ := event.Metadata[guardBudgetMetadataKey].(map[string]any)
+	schemas, _ := guard["schema_tokens"].(int)
+	scale, _ := guard["token_scale"].(float64)
+	tokens := counter.CountTokens(request.Messages) + schemas
+	if scale > 1 {
+		return int(math.Ceil(float64(tokens) * scale))
+	}
+	return tokens
+}
+
 type deliveryUsageHook struct{}
 
 // deliveryBudgetHook holds both reservations behind one SDK hook boundary.
@@ -31,7 +48,7 @@ func (h deliveryBudgetHook) Before(ctx context.Context, event *hooks.Event) erro
 			return execution.ErrInvalidDelivery
 		}
 		if request.MaxTokens == 0 {
-			request.MaxTokens = 1024
+			request.MaxTokens = cappedOutputTokens
 		}
 	}
 	if err := h.session.Before(ctx, event); err != nil {
@@ -56,10 +73,10 @@ func (h deliveryBudgetHook) After(ctx context.Context, event *hooks.Event) error
 	err := errors.Join(recordTaskRound(ctx, event), h.usage.After(ctx, event), h.session.After(ctx, event))
 	// Observers may write to a slow stream. Settle both reservations first.
 	observe, _ := ctx.Value(modelUsageObserverKey{}).(func(string, model.Usage))
-	if observe != nil && event.Type == hooks.EventModelCallAfter && event.Error == nil {
+	if observe != nil && event.Type == hooks.EventModelCallAfter {
 		req, _ := event.Input.(*model.ChatRequest)
 		response, _ := event.Output.(*model.ChatResponse)
-		if req != nil && response != nil {
+		if req != nil && budget.ReportedUsage(response) {
 			observe(req.Model, response.Usage)
 		}
 	}
@@ -68,32 +85,37 @@ func (h deliveryBudgetHook) After(ctx context.Context, event *hooks.Event) error
 
 type modelUsageObserverKey struct{}
 
-// WithModelUsageObserver reports each successful provider round, including
-// delegated calls. The observer must be safe for concurrent use.
+// WithModelUsageObserver reports provider usage, including billed failures
+// and delegated calls. The observer must be safe for concurrent use.
 func WithModelUsageObserver(ctx context.Context, observe func(string, model.Usage)) context.Context {
 	return context.WithValue(ctx, modelUsageObserverKey{}, observe)
 }
 
+// sessionPrice preserves the admission decision across catalog refreshes.
+// A standalone delivery hook has no session reservation and must look up rates.
+func sessionPrice(event *hooks.Event) (price budget.ModelPrice, err error, admitted bool) {
+	if reserved, ok := event.Metadata[budgetReservationMetadataKey].(budgetReservation); ok {
+		price, err = reserved.tracker.ReservedPrice(reserved.id)
+		return price, err, true
+	}
+	if _, ok := event.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
+		return budget.ModelPrice{}, budget.ErrUnknownModel, true
+	}
+	return budget.ModelPrice{}, nil, false
+}
+
 func recordTaskRound(ctx context.Context, event *hooks.Event) error {
 	runtime, ok := taskRuntimeFromContext(ctx)
-	if !ok || event.Type != hooks.EventModelCallAfter || event.Error != nil {
+	if !ok || event.Type != hooks.EventModelCallAfter {
 		return nil
 	}
 	response, _ := event.Output.(*model.ChatResponse)
-	if response == nil {
+	if !budget.ReportedUsage(response) {
 		return nil
 	}
-	var price budget.ModelPrice
-	var err error
-	if reserved, ok := event.Metadata[budgetReservationMetadataKey].(budgetReservation); ok {
-		price, err = reserved.tracker.ReservedPrice(reserved.id)
-		if err != nil {
-			return err
-		}
-	} else if _, ok := event.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
-		err = budget.ErrUnknownModel
-	} else {
-		return nil
+	price, err, admitted := sessionPrice(event)
+	if !admitted || err != nil && !errors.Is(err, budget.ErrUnknownModel) {
+		return err
 	}
 	runtime.usageMu.Lock()
 	defer runtime.usageMu.Unlock()
@@ -127,7 +149,7 @@ func (deliveryUsageHook) Before(ctx context.Context, event *hooks.Event) error {
 	if modelID == "" {
 		modelID = provider.Model()
 	}
-	input := tokenCounterForEvent(event, modelID).CountTokens(request.Messages)
+	input := reservationInputTokens(event, request, modelID)
 	if input < 0 || request.MaxTokens > math.MaxInt-input {
 		return execution.ErrInvalidDelivery
 	}
@@ -138,14 +160,19 @@ func (deliveryUsageHook) Before(ctx context.Context, event *hooks.Event) error {
 	if lease.Lease.Delivery.MaxCostMicrodollars > 0 && maximum == 0 {
 		// A capped request must reserve a finite output allowance before the
 		// provider sees it. Uncapped legacy requests retain their model default.
-		maximum = 1024
+		maximum = cappedOutputTokens
 		request.MaxTokens = maximum
 	}
 	if maximum > math.MaxInt-input {
 		return execution.ErrInvalidDelivery
 	}
 	estimate := input + maximum
-	price, priceErr := budget.PriceForModel(modelID)
+	price, priceErr, admitted := sessionPrice(event)
+	if !admitted {
+		price, priceErr = budget.PriceForModel(modelID)
+	} else if priceErr != nil && !errors.Is(priceErr, budget.ErrUnknownModel) {
+		return priceErr
+	}
 	known := priceErr == nil
 	if lease.Lease.Delivery.MaxCostMicrodollars > 0 && priceErr != nil {
 		return execution.ErrUnknownPricing
@@ -194,7 +221,7 @@ func (deliveryUsageHook) After(ctx context.Context, event *hooks.Event) error {
 		return lease.Store.CancelUnusedReservation(accountingCtx, lease.Lease.Delivery.DeliveryScope, lease.Lease.Delivery.ID, callID)
 	}
 	response, _ := event.Output.(*model.ChatResponse)
-	if response == nil || response.Usage == (model.Usage{}) && !response.UsageKnown {
+	if !budget.ReportedUsage(response) {
 		return lease.Store.MarkProviderUsageUnknownWithDuration(accountingCtx, lease.Lease.Delivery.DeliveryScope, lease.Lease.Delivery.ID, callID, time.Since(started).Nanoseconds())
 	}
 	actual := execution.IncurredUsage{

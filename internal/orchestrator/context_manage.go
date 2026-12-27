@@ -68,25 +68,34 @@ func (e *contextEdits) project(ctx context.Context, files storage.SessionFileSto
 			rounds++
 		}
 	}
-	var eligible map[string]bool
+	var eligible map[string]string
 	for i, m := range messages {
-		if m.Role == model.RoleAssistant && len(m.ToolCalls) > 0 {
+		if m.Role != model.RoleTool {
 			eligible = nil
+		}
+		if m.Role == model.RoleAssistant && len(m.ToolCalls) > 0 {
 			if rounds > 3 {
-				eligible = make(map[string]bool)
+				eligible = make(map[string]string)
 				for _, call := range m.ToolCalls {
 					switch call.Name {
 					case "file_read", "file_list", "file_grep", "file_glob", "codebase_search", "shell":
 						args := strings.ToLower(call.Arguments)
 						if !strings.Contains(args, "agents.md") && !strings.Contains(args, "claude.md") && !strings.Contains(args, "skill.md") && !strings.Contains(args, "memory.md") {
-							eligible[call.ID] = true
+							eligible[call.ID] = call.Name
 						}
 					}
 				}
 			}
 			rounds--
 		}
-		if m.Role != model.RoleTool || m.ToolCallID == "" || !eligible[m.ToolCallID] || len(m.Content) < 2048 || len(m.Parts)+len(m.Audio) > 0 || !utf8.ValidString(m.Content) {
+		if m.Role != model.RoleTool || m.ToolCallID == "" {
+			continue
+		}
+		// One call can authorize only one result in this contiguous batch,
+		// even if that result is too small or otherwise ineligible for trimming.
+		name := eligible[m.ToolCallID]
+		delete(eligible, m.ToolCallID)
+		if name == "" || (m.Name != "" && m.Name != name) || len(m.Content) < 2048 || len(m.Parts)+len(m.Audio) > 0 || !utf8.ValidString(m.Content) {
 			continue
 		}
 		id := resultKey(m)

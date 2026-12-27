@@ -11,6 +11,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/spawn08/chronos-code/internal/modelsdev"
 	"github.com/spawn08/chronos-code/internal/tokencache"
 	"github.com/spawn08/chronos/engine/hooks"
 	"github.com/spawn08/chronos/engine/model"
@@ -144,20 +145,23 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if modelID == "" {
 		modelID = h.modelID
 	}
-	contextLimit := h.options.ContextLimit
-	if knownLimit, known := model.KnownContextLimit(modelID); known {
-		if contextLimit <= 0 || knownLimit < contextLimit {
-			contextLimit = knownLimit
-		}
-	} else if contextLimit <= 0 {
-		contextLimit = model.ContextLimit(modelID, 0)
+	limits := modelsdev.LimitsFor(modelID)
+	contextLimit := limits.Context
+	if contextLimit == 0 {
+		contextLimit, _ = model.KnownContextLimit(modelID)
 	}
-	// A deployment can serve a smaller window than the catalog (a local
-	// Ollama server's context setting), and may truncate silently past it.
+	if configured := h.options.ContextLimit; configured > 0 && (contextLimit == 0 || configured < contextLimit) {
+		contextLimit = configured
+	}
+	// A reported deployment window beats a guessed default, but cannot
+	// enlarge a configured or known model window.
 	if provider, ok := evt.Metadata["provider"].(model.Provider); ok && provider != nil {
-		if served, ok := model.ServedContextLimit(ctx, provider); ok && served < contextLimit {
+		if served, ok := model.ServedContextLimit(ctx, provider); ok && (contextLimit == 0 || served < contextLimit) {
 			contextLimit = served
 		}
+	}
+	if contextLimit == 0 {
+		contextLimit = model.ContextLimit(modelID, 0)
 	}
 
 	baseCounter := h.tokens.ForModel(modelID)
@@ -189,10 +193,7 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if isSummary {
 		// The SDK's summary allowance can be spent entirely on hidden
 		// reasoning. Use spare room without squeezing out the source prompt.
-		cap := min(16384, contextLimit/2)
-		if limit := model.KnownOutputLimit(modelID); limit > 0 {
-			cap = min(cap, limit)
-		}
+		cap := capOutputTokens(modelID, min(16384, contextLimit/2), limits.Output)
 		headroom := contextLimit - margin - int(math.Ceil(float64(total+schemaTokens)*scale))
 		if headroom < 256 || cap < 256 {
 			return fmt.Errorf("compaction has insufficient context space for a summary; original history was kept")
@@ -201,20 +202,24 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	}
 	outputTokens := req.MaxTokens
 	if outputTokens <= 0 {
-		outputTokens = h.options.MaxOutputTokens
+		outputTokens = capOutputTokens(modelID, h.options.MaxOutputTokens, limits.Output)
 	}
 	// Keep at least the existing safety margin for provider framing/tokenizer
 	// differences, but never under-reserve an explicit output allowance.
 	outputTokens = max(outputTokens, margin)
 	// The ceiling is in provider tokens; convert it to local counter units.
-	effectiveLimit := int(float64(contextLimit-outputTokens)/scale) - schemaTokens
+	promptLimit := contextLimit - outputTokens
+	if limits.Input > 0 {
+		promptLimit = min(promptLimit, limits.Input)
+	}
+	effectiveLimit := int(float64(promptLimit)/scale) - schemaTokens
 	pinnedTokens := 0
 	for _, msg := range req.Messages {
 		if msg.Role == model.RoleSystem && !msg.Uncached {
-			pinnedTokens += counter.CountTokens([]model.Message{msg})
+			pinnedTokens += messageTokens(counter, msg)
 		}
 	}
-	evt.Metadata[guardBudgetMetadataKey] = map[string]any{"context_limit": contextLimit, "schema_tokens": schemaTokens, "output_reserve_tokens": outputTokens, "token_scale": h.tokenScale(modelID), "message_budget_tokens": effectiveLimit, "pinned_tokens": pinnedTokens, "original_message_tokens": total}
+	evt.Metadata[guardBudgetMetadataKey] = map[string]any{"context_limit": contextLimit, "schema_tokens": schemaTokens, "output_reserve_tokens": outputTokens, "token_scale": scale, "message_budget_tokens": effectiveLimit, "pinned_tokens": pinnedTokens, "original_message_tokens": total}
 	if effectiveLimit <= 0 || (isSummary && total > effectiveLimit) {
 		return &ContextBudgetOverflowError{ModelID: modelID, MessageTokens: total, BudgetTokens: effectiveLimit, ContextLimit: contextLimit, SchemaTokens: schemaTokens, OutputTokens: outputTokens}
 	}
@@ -246,9 +251,7 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if err != nil {
 		return err
 	}
-	// Trim below the budget so the next calls fit with the same prefix.
-	target := effectiveLimit - int(float64(effectiveLimit)*contextGuardHeadroom)
-	trimmed, droppedSources := trimMessages(counter, recoverable, protectedPrefix, target)
+	trimmed, droppedSources := trimMessages(counter, recoverable, protectedPrefix, effectiveLimit)
 	if model.AnthropicThinkingBoundToConversation(modelID) {
 		// Trimming edits earlier turns, so thinking kept from before it no
 		// longer verifies. Later blocks bind to this remembered, append-only
@@ -258,7 +261,8 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	for _, source := range droppedSources {
 		contextSourceOmitted(ctx, source, ContextOmittedBudget)
 	}
-	if tokens := counter.CountTokens(trimmed); tokens > effectiveLimit {
+	tokens := counter.CountTokens(trimmed)
+	if tokens > effectiveLimit {
 		return &ContextBudgetOverflowError{ModelID: modelID, MessageTokens: tokens,
 			BudgetTokens: effectiveLimit, ContextLimit: contextLimit,
 			SchemaTokens: schemaTokens, OutputTokens: outputTokens}
@@ -266,7 +270,7 @@ func (h *contextGuardHook) Before(ctx context.Context, evt *hooks.Event) error {
 	h.rememberTrim(trimKey, modelID, req.Messages, trimmed, droppedSources)
 	evt.Metadata["chronos_code.context_guard_trim"] = "rebuilt"
 	req.Messages = trimmed
-	evt.Metadata[guardEstimateMetadataKey] = guardEstimate{modelID: modelID, tokens: counter.CountTokens(trimmed) + schemaTokens}
+	evt.Metadata[guardEstimateMetadataKey] = guardEstimate{modelID: modelID, tokens: tokens + schemaTokens}
 	return nil
 }
 
@@ -334,6 +338,25 @@ func (h *contextGuardHook) reuseTrim(key, modelID string, limit int, counter mod
 	}
 	candidate := make([]model.Message, 0, len(trim.trimmed)+len(messages)-trim.baseLen)
 	candidate = append(candidate, trim.trimmed...)
+	// Opaque state is never fingerprinted or cached. Trimming removes whole
+	// older turns, so retained assistant messages are a suffix of the originals.
+	j := trim.baseLen
+	for i := len(candidate) - 1; i >= 0; i-- {
+		if candidate[i].Role != model.RoleAssistant {
+			continue
+		}
+		for j > 0 && messages[j-1].Role != model.RoleAssistant {
+			j--
+		}
+		if j == 0 {
+			return nil, nil, false
+		}
+		j--
+		candidate[i].ProviderState = messages[j].ProviderState
+	}
+	if model.AnthropicThinkingBoundToConversation(modelID) {
+		candidate = model.StripAnthropicThinking(candidate)
+	}
 	candidate = append(candidate, messages[trim.baseLen:]...)
 	if counter.CountTokens(candidate) > limit {
 		return nil, nil, false
@@ -355,6 +378,9 @@ func (h *contextGuardHook) rememberTrim(key, modelID string, original, trimmed [
 	trim := &contextTrim{modelID: modelID, baseLen: baseLen, base: base,
 		trimmed: append([]model.Message(nil), trimmed[:trimmedLen]...),
 		dropped: append([]ContextSourceKind(nil), dropped...)}
+	for i := range trim.trimmed {
+		trim.trimmed[i].ProviderState = nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.trims == nil {
@@ -383,13 +409,30 @@ func stableLen(messages []model.Message) int {
 	return n
 }
 
-// hashMessages fingerprints the serialized messages (provider-opaque state
-// is excluded by the model's JSON tags).
+// The SDK omits binary content and scope flags from JSON. Hash each
+// attachment separately so even moving bytes between two parts invalidates
+// the prefix. Opaque assistant state is supplied by the current request.
 func hashMessages(messages []model.Message) ([sha256.Size]byte, bool) {
 	var sum [sha256.Size]byte
 	digest := sha256.New()
 	if err := json.NewEncoder(digest).Encode(messages); err != nil {
 		return sum, false
+	}
+	for i, m := range messages {
+		if m.ProviderState != nil && m.Role != model.RoleAssistant {
+			return sum, false
+		}
+		if m.Uncached || m.TurnScoped {
+			fmt.Fprintf(digest, "%d:%t:%t;", i, m.Uncached, m.TurnScoped)
+		}
+		for _, part := range m.Parts {
+			hash := sha256.Sum256(part.Data)
+			digest.Write(hash[:])
+		}
+		for _, audio := range m.Audio {
+			hash := sha256.Sum256(audio.Data)
+			digest.Write(hash[:])
+		}
 	}
 	copy(sum[:], digest.Sum(nil))
 	return sum, true
@@ -427,7 +470,7 @@ func tokenCounterForEvent(evt *hooks.Event, modelID string) model.TokenCounter {
 }
 
 // guardTokenCounter includes attachment text/data and call IDs omitted by the
-// SDK counter. Binary media is conservatively estimated by encoded byte size;
+// SDK counter. Non-image binary data is estimated by encoded byte size;
 // exact provider-specific media accounting still belongs in the SDK.
 type guardTokenCounter struct{ model.TokenCounter }
 
@@ -439,8 +482,15 @@ func (c guardTokenCounter) CountTokens(messages []model.Message) int {
 			total += c.CountString(call.ID)
 		}
 		for _, part := range m.Parts {
-			total += c.CountString(part.Text) + c.CountString(part.ImageURL) + c.CountString(part.FileName)
-			total += (len(part.Data) + 2) / 3
+			total += c.CountString(part.Text) + c.CountString(part.FileName)
+			switch part.Type {
+			case "image", "input_image", "image_url":
+				// Providers tokenize the image, not its URL or base64 text.
+				// Use a fixed estimate when dimensions and detail are unknown.
+				total += 1200
+			default:
+				total += c.CountString(part.ImageURL) + (len(part.Data)+2)/3
+			}
 		}
 		for _, audio := range m.Audio {
 			total += c.CountString(audio.Transcript) + (len(audio.Data)+2)/3
@@ -449,10 +499,16 @@ func (c guardTokenCounter) CountTokens(messages []model.Message) int {
 	return total
 }
 
+// messageTokens is the marginal cost of one message. CountTokens includes
+// conversation framing even for an empty slice; pay it only once per request.
+func messageTokens(counter model.TokenCounter, msg model.Message) int {
+	return counter.CountTokens([]model.Message{msg}) - counter.CountTokens(nil)
+}
+
 // trimMessages shrinks tool payloads first, then removes only complete older
 // user turns. The latest user message and every subsequent call/result stay.
-func trimMessages(counter model.TokenCounter, messages []model.Message, protectedPrefix, limit int) ([]model.Message, []ContextSourceKind) {
-	if limit <= 0 || counter == nil || protectedPrefix < 0 {
+func trimMessages(counter model.TokenCounter, messages []model.Message, protectedPrefix, budget int) ([]model.Message, []ContextSourceKind) {
+	if budget <= 0 || counter == nil || protectedPrefix < 0 {
 		return messages, nil
 	}
 	// Work on a copy so we don't mutate the original slice.
@@ -462,6 +518,11 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 	// Rebuild each preview from the original, avoiding nested truncation
 	// envelopes and preserving original full-result references.
 	total := counter.CountTokens(msgs)
+	if total <= budget {
+		return msgs, nil
+	}
+	// Leave room for more rounds, but not at the cost of standing guidance.
+	limit := budget - int(float64(budget)*contextGuardHeadroom)
 	for capBytes := maxToolResultBytes; total > limit; capBytes = max(256, capBytes/2) {
 		for i, m := range messages {
 			if m.Role == model.RoleTool && len(m.Content) > capBytes {
@@ -481,20 +542,20 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 		}
 	}
 	var dropped []ContextSourceKind
-	dropSources := func(sources []ContextSourceKind) {
+	dropSources := func(sources []ContextSourceKind, threshold int) {
 		for _, source := range sources {
-			for i := 0; total > limit && i < len(msgs); i++ {
+			for i := 0; total > threshold && i < len(msgs); i++ {
 				if msgs[i].Role != model.RoleSystem || msgs[i].Name == pinnedProjectRules || contextSourceFromMessage(msgs[i]) != source {
 					continue
 				}
-				total -= counter.CountTokens([]model.Message{msgs[i]})
+				total -= messageTokens(counter, msgs[i])
 				msgs = append(msgs[:i], msgs[i+1:]...)
 				dropped = append(dropped, source)
 				i--
 			}
 		}
 	}
-	dropSources(droppableContextSources)
+	dropSources(droppableContextSources, limit)
 	protectedPrefix = 0
 	for protectedPrefix < len(msgs) && msgs[protectedPrefix].Role == model.RoleSystem {
 		protectedPrefix++
@@ -510,9 +571,11 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 		}
 	}
 	var droppedUserPrompts []model.Message
+	// Advance through old turns once; move the retained suffix only at the end.
+	start := protectedPrefix
 	for total > limit {
 		nextUser := -1
-		for i := protectedPrefix + 1; i < len(msgs); i++ {
+		for i := start + 1; i < len(msgs); i++ {
 			if rawUserMessage(msgs[i]) {
 				nextUser = i
 				break
@@ -522,7 +585,7 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 			break
 		}
 		if keepUserPrompts {
-			for _, m := range msgs[protectedPrefix:nextUser] {
+			for _, m := range msgs[start:nextUser] {
 				if rawUserMessage(m) && len(m.Content) <= 4096 {
 					droppedUserPrompts = append(droppedUserPrompts, m)
 					if len(droppedUserPrompts) > 4 {
@@ -531,21 +594,24 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 				}
 			}
 		}
-		kept := append([]model.Message(nil), msgs[:protectedPrefix]...)
-		for _, m := range msgs[protectedPrefix:nextUser] {
+		for _, m := range msgs[start:nextUser] {
 			if m.Role == model.RoleSystem {
-				kept = append(kept, m)
+				msgs[protectedPrefix] = m
+				protectedPrefix++
+			} else {
+				total -= messageTokens(counter, m)
 			}
 		}
-		protectedPrefix = len(kept)
-		msgs = append(kept, msgs[nextUser:]...)
-		total = counter.CountTokens(msgs)
+		start = nextUser
+	}
+	if start > protectedPrefix {
+		msgs = append(msgs[:protectedPrefix], msgs[start:]...)
 	}
 	// Skills and project instructions sit in the provider's system prompt:
 	// dropping one invalidates the cached prompt after it and loses standing
 	// guidance, so they go only after every older turn is gone.
 	before := len(msgs)
-	dropSources(lastResortContextSources)
+	dropSources(lastResortContextSources, budget)
 	if len(msgs) != before {
 		// Room freed by dropping standing guidance must not be refilled with
 		// old prompts: that would trade the guidance for older turns.
@@ -555,11 +621,12 @@ func trimMessages(counter model.TokenCounter, messages []model.Message, protecte
 		// Do not trade the live task or tool progress for an old prompt.
 		for i := len(droppedUserPrompts) - 1; i >= 0 && i >= len(droppedUserPrompts)-4; i-- {
 			prompt := droppedUserPrompts[i]
-			if total+counter.CountTokens([]model.Message{prompt}) > limit {
+			size := messageTokens(counter, prompt)
+			if total+size > limit {
 				continue
 			}
 			msgs = append(msgs[:protectedPrefix], append([]model.Message{prompt}, msgs[protectedPrefix:]...)...)
-			total = counter.CountTokens(msgs)
+			total += size
 		}
 	}
 	return msgs, dropped

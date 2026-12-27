@@ -57,6 +57,8 @@ learning:
 
 session:
   usage_backend: auto
+  # TUI only: show session spend, including subagents, every N USD (0 = off).
+  cost_notice_usd: 25
   auto_resume: false
   recall_prior_summaries: false
   max_history_turns: 0

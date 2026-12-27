@@ -315,6 +315,12 @@ func (b *BackgroundShells) kill(ctx context.Context, id string) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
+	// A stale stop request must not collect an already completed job.
+	select {
+	case <-sh.done:
+		return nil, fmt.Errorf("shell %q already exited; use await_shell to collect it", id)
+	default:
+	}
 	sh.cmd.Kill()
 	select {
 	case <-sh.done:
@@ -382,9 +388,24 @@ func tailOutput(s string) (string, bool) {
 func NewListShellsTool(shells *BackgroundShells) *tool.Definition {
 	return &tool.Definition{
 		Name: "list_shells", Permission: tool.PermAllow, Effects: []tool.Effect{tool.EffectRead},
-		Description: "List running and uncollected background shell jobs in this session without reading or consuming output.",
-		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
+		Description: "List running and uncollected background shells in this session. Specify shell_id to preview its bounded output tail without consuming it.",
+		Parameters: map[string]any{"type": "object", "properties": map[string]any{
+			"shell_id": map[string]any{"type": "string"},
+		}},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			if id, _ := args["shell_id"].(string); id != "" {
+				sh, err := shells.get(ctx, id)
+				if err != nil {
+					return nil, fmt.Errorf("list_shells: %w", err)
+				}
+				// Read the in-memory tail, never the log path or the await cursor.
+				job := snapshotShell(sh)
+				text, total, _, truncated := sh.output.tailSince(0)
+				return map[string]any{
+					"jobs": []ShellSnapshot{job}, "output": text,
+					"output_bytes": total, "output_truncated": truncated,
+				}, nil
+			}
 			return map[string]any{"jobs": shells.Snapshots(ctx)}, nil
 		},
 	}

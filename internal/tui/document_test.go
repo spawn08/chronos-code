@@ -113,3 +113,96 @@ func TestWorkspaceDocumentConfinesReads(t *testing.T) {
 		t.Fatalf("sanitized text: %q, %v", text, err)
 	}
 }
+
+func TestTranscriptLinkDestinations(t *testing.T) {
+	for _, tt := range []struct{ text, hit, want string }{
+		{"界 [site](https://example.org/a_b_c?q=1#intro)", "a_b_c", "https://example.org/a_b_c?q=1#intro"},
+		{"See [site](https://example.org)", "site", ""},
+		{"界 (https://example.org/page_(one)).", "one", "https://example.org/page_(one)"},
+		{"Read https://example.org/a_b_c and docs/file.go:27:2.", "file.go", "docs/file.go:27:2"},
+		{"`cmd/main.go#L10-L12`", "main.go", "cmd/main.go#L10-L12"},
+		{"[guide](<docs/a b.md>)", "a b", "docs/a b.md"},
+		{"See http://example.org/docs.", ".", "http://example.org/docs"},
+		{"bad file:///tmp/file.go", "tmp", ""},
+		{"bad javascript:example.org", "example", ""},
+	} {
+		rendered := ansi.Strip(inlineStyle(tt.text))
+		i := strings.Index(rendered, tt.hit)
+		if i < 0 {
+			t.Errorf("missing %q in %q", tt.hit, rendered)
+			continue
+		}
+		if got := linkAtCell(rendered, ansi.StringWidth(rendered[:i])); got != tt.want {
+			t.Errorf("%q: got %q, want %q", rendered, got, tt.want)
+		}
+	}
+}
+
+func TestWorkspaceSourceLinePreview(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	if err := os.WriteFile(filepath.Join(m.workspaceRoot(), "main.go"), []byte(strings.Repeat("long line long line long line long line long line\n", 28)+"target\n"+strings.Repeat("after\n", 50)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"main.go:29:4", "main.go#L29"} {
+		m.Update(m.requestDocument(target)())
+		if m.document == nil || !strings.HasPrefix(ansi.Strip(m.document.viewport.View()), "target") || !strings.Contains(ansi.Strip(m.View().Content), "main.go:29") {
+			t.Fatalf("missing line for %q, %q", target, m.View().Content)
+		}
+	}
+}
+
+func TestTranscriptWebLinkAfterWrap(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 38, Height: 20})
+	target := "https://example.org/this_is_a_very_long_path?param=hello&key=value"
+	m.sending = true
+	m.appendTurnText("See " + target + ".")
+	m.finalizeTurn(nil)
+	_, top := m.selectionViewport()
+	for i, line := range strings.Split(ansi.Strip(m.transcriptView()), "\n") {
+		if j := strings.Index(line, "value"); j >= 0 {
+			x, y := ansi.StringWidth(line[:j]), i+top
+			m.pressTranscript(y, x)
+			if got := m.clickedDocument(y, x); got != target {
+				t.Fatalf("got %q, rows %q", got, ansi.Strip(m.transcriptView()))
+			}
+			m.dragTranscript(y, x-1)
+			if got := m.clickedDocument(y, x); got != "" {
+				t.Fatalf("drag opened %q", got)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing link %q", ansi.Strip(m.transcriptView()))
+}
+
+func TestPreviewFollowsRelativeMarkdownLink(t *testing.T) {
+	for _, width := range []int{60, 108} {
+		m := newTestAppModel(t)
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		root := m.workspaceRoot()
+		if err := os.Mkdir(filepath.Join(root, "docs"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{"docs/readme.md": "[implementation](../src.go:2)", "src.go": "package foo\nfunc main() {}"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.Update(m.requestDocument("docs/readme.md")())
+		x := ansi.StringWidth(strings.Split(ansi.Strip(m.document.rows[0]), "src.go")[0])
+		if width >= 90 {
+			x += m.transcriptWidth() + 1
+		}
+		m.Update(tea.MouseClickMsg{X: x, Y: 1, Button: tea.MouseLeft})
+		_, cmd := m.Update(tea.MouseReleaseMsg{X: x, Y: 1, Button: tea.MouseLeft})
+		if cmd == nil {
+			t.Fatalf("no pane link: %q", m.document.rows)
+		}
+		m.Update(cmd())
+		if m.document.path != "src.go" || m.document.line != 2 {
+			t.Fatalf("got %s, %s", m.document.path, m.statusMsg)
+		}
+	}
+}

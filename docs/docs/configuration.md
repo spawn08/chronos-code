@@ -209,6 +209,15 @@ verification:
 
 Check spending any time with `/usage` and `/budget`.
 
+### Session spend notices
+
+```yaml
+session:
+  cost_notice_usd: 5  # Show a notice every $5 of recorded session spend.
+```
+
+The default interval is **25 USD**. Use `0` to disable notices. The terminal checks settled session spend, including child calls, rather than pending reservations. If one update crosses several intervals, you see the latest total once. Resuming doesn't replay old thresholds. Notices do not add model prompts or enforce a cap. Use `chronos-code --budget 5` to set a session limit.
+
 ### Prices
 
 Model prices come from the public [models.dev](https://models.dev) catalog, which is refreshed automatically in the background. For private deployments or negotiated rates, add a `pricing.yaml` (USD per million tokens) to `~/.chronos-code/` or `.chronos-code/`:

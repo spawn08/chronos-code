@@ -355,3 +355,32 @@ func TestContextGuardCapsBudgetAtServedWindow(t *testing.T) {
 		t.Fatalf("request has %d tokens, over the 4096-token served window", got)
 	}
 }
+
+func TestGuardTrimDoesNotReplayChangedAttachmentsOrFlags(t *testing.T) {
+	guard := newContextGuardHook("gpt-4", 0)
+	history := guardHistory(12, 600)
+	history[1].AddFile("file", "text/plain", []byte("old"))
+	history[1].Audio = []model.AudioContent{{Data: []byte("old")}}
+	runGuard(t, guard, t.Context(), history)
+	history[1].Parts = []model.ContentPart{{Type: "file", FileName: "file", MimeType: "text/plain", Data: []byte("new")}}
+	history[1].Audio = []model.AudioContent{{Data: []byte("new")}}
+	got := runGuard(t, guard, t.Context(), history)
+	if !reflect.DeepEqual(got[1], history[1]) {
+		t.Fatal("trim replayed old binary content")
+	}
+	history[0].TurnScoped = true
+	if !runGuard(t, guard, t.Context(), history)[0].TurnScoped {
+		t.Fatal("trim lost changed message scope")
+	}
+}
+
+func TestGuardTrimUsesCurrentOpaqueState(t *testing.T) {
+	guard := newContextGuardHook("gpt-4", 0)
+	history := guardHistory(12, 600)
+	history[2].ProviderState = make(chan int) // opaque, not JSON serializable
+	runGuard(t, guard, t.Context(), history)
+	history[2].ProviderState = make(chan int)
+	if got := runGuard(t, guard, t.Context(), history); got[2].ProviderState != history[2].ProviderState {
+		t.Fatal("trim replayed stale provider state")
+	}
+}

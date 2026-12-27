@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -387,7 +388,7 @@ type appModel struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	viewport       viewport.Model
+	viewport       transcriptViewport
 	input          textarea.Model
 	spin           spinner.Model
 	history        *History
@@ -404,6 +405,8 @@ type appModel struct {
 	blockBytes          int
 	trimmedBlocks       int
 	finalizedText       string
+	finalizedRows       []string // immutable raw rows, including selection markers
+	finalizedMarkers    bool
 	finalizedDirty      bool
 	finalizedCount      int
 	activeAgentText     strings.Builder
@@ -505,6 +508,7 @@ type appModel struct {
 	headerCacheSession string
 	headerCacheBranch  string
 	announcedSession   string
+	costNoticeStep     int64
 
 	// liveModels holds provider model lists fetched from vendor APIs (azure
 	// deployments in particular) so /model completions can offer them.
@@ -644,7 +648,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		firstWindow := !m.ready
 		if !m.ready {
-			m.viewport = viewport.New()
+			m.viewport = transcriptViewport{}
 			m.viewport.SetWidth(contentWidth)
 			m.ready = true
 		} else {
@@ -667,7 +671,10 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = msg.err.Error()
 			return m, nil
 		}
-		m.document = &documentPane{path: msg.path, text: msg.text, viewport: viewport.New()}
+		if msg.path == "" { // browser launch
+			return m, nil
+		}
+		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line, viewport: viewport.New()}
 		m.selection = transcriptSelection{}
 		m.reflowDocumentLayout()
 		return m, nil
@@ -678,6 +685,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseClickMsg:
 		mouse := msg.Mouse()
 		if mouse.Button == tea.MouseLeft {
+			if m.document != nil {
+				m.document.pressed = m.paneCell(mouse.Y, mouse.X)
+			}
 			m.pressTranscript(mouse.Y, mouse.X)
 		}
 		return m, nil
@@ -685,13 +695,23 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMotionMsg:
 		mouse := msg.Mouse()
 		if mouse.Button == tea.MouseLeft {
+			if m.document != nil {
+				m.document.pressed = nil
+			}
 			m.dragTranscript(mouse.Y, mouse.X)
 		}
 		return m, nil
 
 	case tea.MouseReleaseMsg:
 		mouse := msg.Mouse()
+		if mouse.Button != tea.MouseLeft {
+			return m, nil
+		}
+		if target := m.releasePaneLink(mouse.Y, mouse.X); target != "" {
+			return m, m.requestDocument(target)
+		}
 		if target := m.clickedDocument(mouse.Y, mouse.X); target != "" {
+			m.releaseTranscript()
 			m.selection = transcriptSelection{}
 			return m, m.requestDocument(target)
 		}
@@ -711,10 +731,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.inspection.viewport, cmd = m.inspection.viewport.Update(msg)
 			return m, cmd
 		}
-		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
+		m.viewport.scrollWheel(msg)
 		m.afterViewportScroll()
-		return m, cmd
+		return m, nil
 
 	case tea.PasteMsg:
 		if m.approval == nil && m.inspection != nil && m.inspection.finding {
@@ -864,6 +883,12 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.finalizeTurn(msg.err)
 
+	case jobsSnapshotMsg:
+		if m.inspection == msg.pending {
+			m.openInspection("Session jobs", msg.content)
+		}
+		return m, nil
+
 	case diffSnapshotMsg:
 		if msg.id != m.diffRequestID {
 			return m, nil
@@ -877,7 +902,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case operationalSnapshotMsg:
 		m.operational = msg.snapshot
-		if m.announceSession() {
+		if m.announceSession() || m.showCostNotice(m.orch.SessionCost()) {
 			m.refreshViewport()
 		}
 		if m.inspection != nil {
@@ -1095,10 +1120,13 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if m.ready && (msg.Code == tea.KeyPgUp || msg.Code == tea.KeyPgDown) {
-		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
+		step := m.viewport.Height()
+		if msg.Code == tea.KeyPgUp {
+			step = -step
+		}
+		m.viewport.SetYOffset(m.viewport.YOffset() + step)
 		m.afterViewportScroll()
-		return m, cmd
+		return m, nil
 	}
 	if m.ready && msg.Mod.Contains(tea.ModCtrl) && (msg.Code == tea.KeyUp || msg.Code == tea.KeyDown) {
 		if msg.Code == tea.KeyUp {
@@ -1523,7 +1551,7 @@ func (m *appModel) handleSubmit(line string) (tea.Model, tea.Cmd) {
 		explicitSkill = name
 		line = task
 	case strings.HasPrefix(line, "!"):
-		return m.handleShellEscape(line[1:])
+		return m.handleShellEscape(line[1:], false)
 	case strings.HasPrefix(line, "@"):
 		parts := strings.SplitN(line[1:], " ", 2)
 		if len(parts) == 2 && knownAgent(parts[0], m.orch.ListAgents()) {
@@ -1619,8 +1647,12 @@ func (m *appModel) parseSkillInvocation(line string) (name, task string, ok bool
 
 func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	arg := strings.TrimSpace(strings.TrimPrefix(line, "/subagent"))
+	fork := arg == "--fork" || strings.HasPrefix(arg, "--fork ")
+	if fork {
+		arg = strings.TrimSpace(strings.TrimPrefix(arg, "--fork"))
+	}
 	if arg == "" {
-		m.appendError(fmt.Errorf("usage: /subagent <name> <task> or /subagent {JSON}"))
+		m.appendError(fmt.Errorf("usage: /subagent [--fork] <name> <task> or /subagent {JSON}"))
 		m.refreshViewport()
 		return m, nil
 	}
@@ -1639,7 +1671,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	} else {
 		parts := strings.SplitN(arg, " ", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
-			m.appendError(fmt.Errorf("usage: /subagent <name> <task>"))
+			m.appendError(fmt.Errorf("usage: /subagent [--fork] <name> <task>"))
 			m.refreshViewport()
 			return m, nil
 		}
@@ -1653,6 +1685,11 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	runArgs := args
+	if fork {
+		runArgs = maps.Clone(args)
+		runArgs["task"] = forkTask(args["task"].(string), m.blockSources)
+	}
 	m.history.Add(line)
 	m.followOutput = true
 	m.appendUserTurn(line)
@@ -1689,7 +1726,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	}
 	m.refreshViewport()
 	return m, tea.Batch(func() tea.Msg {
-		result, err := m.orch.RunSubagent(turnCtx, args)
+		result, err := m.orch.RunSubagent(turnCtx, runArgs)
 		return subagentDoneMsg{turnID: turnID, name: name, result: result, err: err}
 	}, m.startSpinner(), activityCmd)
 }
@@ -2093,6 +2130,7 @@ func (m *appModel) handleActivity(msg activityMsg) (tea.Model, tea.Cmd) {
 			m.activeTurnItems[idx].content = line
 			m.activityIndex[activityKey] = idx
 			delete(m.activityIndex, provisionalKey)
+			delete(m.activityArgs, provisionalKey)
 		} else {
 			// The call's streamed-input line becomes its running line.
 			inputKey := toolInputKey(agentID, callID)
@@ -2184,6 +2222,7 @@ func (m *appModel) handleActivity(msg activityMsg) (tea.Model, tea.Cmd) {
 			m.pendingToolCalls--
 		}
 		if toolName == "spawn_subagent" && m.pendingSubagents > 0 {
+			delete(m.activityArgs, activityKey)
 			m.pendingSubagents--
 		}
 	case chronosstream.EventCustom:
@@ -2343,6 +2382,10 @@ func (m *appModel) budgetActivityDetail(text string) string {
 }
 
 func (m *appModel) setViewportContent(s string) {
+	m.setViewportRows(lastNLines(s, maxViewportLines), strings.Contains(s, transcriptWrapSpace[:2]))
+}
+
+func (m *appModel) setViewportRows(rows []string, markers bool) {
 	if (m.selection.dragging && m.selection.viewport == &m.viewport) || (m.viewportFrozen && !m.followOutput) {
 		m.viewportDirty = true
 		return
@@ -2350,9 +2393,10 @@ func (m *appModel) setViewportContent(s string) {
 	if m.selection.viewport == &m.viewport {
 		m.selection = transcriptSelection{}
 	}
-	rows := lastNLines(s, maxViewportLines)
 	m.transcriptWraps, m.transcriptPrompts = nil, nil
-	if strings.ContainsAny(s, transcriptWrapSpace+transcriptWrapJoin+transcriptPrompt) {
+	// All three render markers share this UTF-8 prefix. Avoid a full rune
+	// scan over the transcript on each streaming frame.
+	if markers {
 		for i, row := range rows {
 			body, mark := takeTranscriptWrap(row)
 			if mark != "" {
@@ -2415,11 +2459,11 @@ func joinLayout(parts ...string) string {
 }
 
 func (m *appModel) refreshViewport() {
-	if m.selection.dragging && m.selection.viewport == &m.viewport {
+	if (m.selection.dragging && m.selection.viewport == &m.viewport) || (m.viewportFrozen && !m.followOutput) {
 		m.viewportDirty = true
 		return
 	}
-	m.setViewportContent(m.renderTranscript())
+	m.refreshTranscriptRows()
 	if m.followOutput {
 		m.viewport.GotoBottom()
 		m.viewportViewValid = false
@@ -2444,14 +2488,16 @@ func (m *appModel) afterViewportScroll() {
 	}
 }
 
-func (m *appModel) handleShellEscape(cmdStr string) (tea.Model, tea.Cmd) {
+func (m *appModel) handleShellEscape(cmdStr string, background bool) (tea.Model, tea.Cmd) {
 	cmdStr = strings.TrimSpace(cmdStr)
 	if cmdStr == "" {
 		m.appendError(fmt.Errorf("usage: !<command>"))
 		m.refreshViewport()
 		return m, nil
 	}
-	m.history.Add("!" + cmdStr)
+	if !background {
+		m.history.Add("!" + cmdStr)
+	}
 	m.appendSystem("$ " + cmdStr)
 	m.statusMsg = ""
 	m.turnInterrupted = false
@@ -2461,20 +2507,21 @@ func (m *appModel) handleShellEscape(cmdStr string) (tea.Model, tea.Cmd) {
 	m.resizeViewport()
 	m.refreshViewport()
 	ctx, orch, dir := m.turnCtx, m.orch, m.workspaceRoot()
-	return m, tea.Batch(m.startSpinner(), func() tea.Msg { return runShellEscape(ctx, orch, dir, cmdStr) })
+	return m, tea.Batch(m.startSpinner(), func() tea.Msg { return runShellEscape(ctx, orch, dir, cmdStr, background) })
 }
 
-func runShellEscape(ctx context.Context, orch *orchestrator.Orchestrator, dir, cmdStr string) tea.Msg {
+func runShellEscape(ctx context.Context, orch *orchestrator.Orchestrator, dir, cmdStr string, background bool) tea.Msg {
 	if orch == nil {
 		return shellDoneMsg{err: fmt.Errorf("shell: orchestrator is unavailable")}
 	}
-	// The user waits on their own command: block for its whole run rather
-	// than backgrounding it (the policy's execution limit still applies).
-	result, err := orch.ExecuteTool(ctx, "shell", map[string]any{
-		"command":        cmdStr,
-		"working_dir":    dir,
-		"block_until_ms": float64(userShellBlock.Milliseconds()),
-	})
+	args := map[string]any{"command": cmdStr, "working_dir": dir}
+	if background {
+		args["run_in_background"] = true
+	} else {
+		// The shell clamps foreground waits to the policy's execution limit.
+		args["block_until_ms"] = float64(userShellBlock.Milliseconds())
+	}
+	result, err := orch.ExecuteTool(ctx, "shell", args)
 	output, exitCode := shellToolOutput(result)
 	output = ansi.Strip(output)
 	if err == nil && exitCode != 0 {
@@ -2716,6 +2763,14 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 		}
 		m.inspectTurn(arg)
 		return m, nil
+	case "/bg":
+		if arg == "" {
+			m.appendError(fmt.Errorf("usage: /bg <command>"))
+			break
+		}
+		return m.handleShellEscape(arg, true)
+	case "/jobs":
+		return m, m.openJobs(arg)
 	case "/diff":
 		if arg != "" {
 			m.appendError(fmt.Errorf("usage: /diff"))
@@ -3764,6 +3819,7 @@ func (m *appModel) trimTranscript() {
 		trimmed++
 	}
 	if trimmed > 0 {
+		m.finalizedRows = nil
 		m.finalizedText = ""
 		m.finalizedCount = 0
 		m.finalizedDirty = true
@@ -3841,6 +3897,7 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 		m.lastKnownUsage = m.lastUsage
 	}
 	cost := m.orch.SessionCost()
+	m.showCostNotice(cost)
 	turnCost := budget.SessionCost{
 		InputTokens:         cost.InputTokens - m.turnCostStart.InputTokens,
 		OutputTokens:        cost.OutputTokens - m.turnCostStart.OutputTokens,
@@ -3915,10 +3972,49 @@ func (m *appModel) settleTurnActivities(err error) {
 	}
 }
 
+// Streaming normally changes only the active turn. Reuse immutable history
+// strings and copy just the bounded slice of row headers; never mutate the
+// cached markers or a frozen selection. Keep the byte-cap path identical to
+// full rendering (it can split the first visible row at a UTF-8 boundary).
+func (m *appModel) refreshTranscriptRows() {
+	history, active := m.renderFinalizedTranscript(), m.renderActiveTranscript()
+	if history == "" || active == "" || len(history)+2+len(active) > maxRenderBytes {
+		m.setViewportContent(joinTranscript(history, active))
+		return
+	}
+	if m.finalizedRows == nil {
+		m.finalizedRows = strings.Split(history, "\n")
+		m.finalizedMarkers = strings.Contains(history, transcriptWrapSpace[:2])
+	}
+	tail := strings.Split(active, "\n")
+	keep := min(len(m.finalizedRows), maxViewportLines-len(tail)-1)
+	if keep <= 0 {
+		m.setViewportContent(joinTranscript(history, active))
+		return
+	}
+	rows := make([]string, keep+1+len(tail))
+	copy(rows, m.finalizedRows[len(m.finalizedRows)-keep:])
+	copy(rows[keep+1:], tail)
+	m.setViewportRows(rows, m.finalizedMarkers || strings.Contains(active, transcriptWrapSpace[:2]))
+}
+
 func (m *appModel) renderTranscript() string {
-	finalized := m.renderFinalizedTranscript()
-	if !m.sending {
+	return joinTranscript(m.renderFinalizedTranscript(), m.renderActiveTranscript())
+}
+
+func joinTranscript(finalized, active string) string {
+	if active == "" {
 		return finalized
+	}
+	if finalized == "" {
+		return boundedTextTail(active, maxRenderBytes, maxViewportLines)
+	}
+	return boundedTranscriptJoin([]string{finalized, active})
+}
+
+func (m *appModel) renderActiveTranscript() string {
+	if !m.sending {
+		return ""
 	}
 	var body string
 	if len(m.activeTurnItems) > 0 {
@@ -3933,13 +4029,9 @@ func (m *appModel) renderTranscript() string {
 		}
 	}
 	if body == "" {
-		return finalized
+		return ""
 	}
-	active := assistantHeader(m.displayAgentName(), m.viewport.Width()) + body
-	if finalized == "" {
-		return boundedTextTail(active, maxRenderBytes, maxViewportLines)
-	}
-	return boundedTranscriptJoin([]string{finalized, active})
+	return assistantHeader(m.displayAgentName(), m.viewport.Width()) + body
 }
 
 func (m *appModel) renderFinalizedTranscript() string {
@@ -3983,6 +4075,7 @@ func (m *appModel) renderFinalizedTranscript() string {
 		parts = append([]string{styleDim.Render(fmt.Sprintf("[%d older transcript blocks omitted]", m.trimmedBlocks))}, parts...)
 	}
 	m.finalizedText = boundedTranscriptJoin(parts)
+	m.finalizedRows = nil
 	m.finalizedCount = len(m.blocks)
 	m.finalizedDirty = false
 	return m.finalizedText
@@ -4168,6 +4261,7 @@ func progressLabel(toolCalls, subagents int, state string) string {
 
 func (m *appModel) invalidateRenderCache() {
 	m.finalizedDirty = true
+	m.finalizedRows = nil
 	m.finalizedText = ""
 	m.finalizedCount = 0
 	for i := range m.activeTurnItems {

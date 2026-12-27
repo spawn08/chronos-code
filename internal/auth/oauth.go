@@ -8,11 +8,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
+	"github.com/spawn08/chronos-code/internal/browser"
 	"golang.org/x/oauth2"
 )
 
@@ -124,22 +123,6 @@ func buildAuthURL(cfg ProviderOAuthConfig, state, codeChallenge string) string {
 	return cfg.AuthURL + "?" + v.Encode()
 }
 
-// openBrowser attempts to open rawURL in the system's default browser.
-func openBrowser(rawURL string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", rawURL)
-	case "linux":
-		cmd = exec.Command("xdg-open", rawURL)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
-	default:
-		return fmt.Errorf("auth: opening a browser is not supported on %s", runtime.GOOS)
-	}
-	return cmd.Start()
-}
-
 // pkceCallbackResult is delivered from the local loopback HTTP handler to
 // the goroutine driving LoginPKCE.
 type pkceCallbackResult struct {
@@ -243,7 +226,7 @@ func LoginPKCE(ctx context.Context, store *Store, cfg ProviderOAuthConfig, onPro
 	} else {
 		fmt.Println(authURL)
 	}
-	_ = openBrowser(authURL) // best-effort; the URL was already surfaced above.
+	_ = browser.Open(authURL) // best-effort; the URL was already surfaced above.
 
 	var code string
 	select {

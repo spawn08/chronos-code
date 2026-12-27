@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/spawn08/chronos/engine/model"
 )
 
 // Options configure Init and Refresh.
@@ -54,8 +56,12 @@ func Init(ctx context.Context, opts Options) (<-chan error, error) {
 	catalog, modTime, loadErr := Load(opts.CachePath)
 	if loadErr == nil {
 		Apply(catalog)
-	} else if errors.Is(loadErr, fs.ErrNotExist) {
-		loadErr = nil
+	} else {
+		// The SDK also sizes history before the first preflight, even offline.
+		model.SetContextLimitResolver(promptLimit)
+		if errors.Is(loadErr, fs.ErrNotExist) {
+			loadErr = nil
+		}
 	}
 
 	done := make(chan error, 1)

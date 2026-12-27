@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,13 +31,12 @@ type taskRuntime struct {
 	ledger        *execution.Ledger
 	claims        *claims.Store
 	// claimsPath is the durable claims snapshot; empty keeps claims in memory.
-	claimsPath       string
-	claimsSaveMu     sync.Mutex
-	budget           *execution.TaskBudget
-	usageMu          sync.Mutex
-	usage            model.Usage
-	roundUsage       bool
-	costMicrodollars int64
+	claimsPath   string
+	claimsSaveMu sync.Mutex
+	budget       *execution.TaskBudget
+	usageMu      sync.Mutex
+	usage        model.Usage
+	roundUsage   bool
 	// refusesShell reports whether the security policy refuses a shell
 	// command outright; nil refuses nothing.
 	refusesShell func(command string) bool
@@ -149,19 +149,21 @@ func (r *taskRuntime) addUsageLocked(usage model.Usage, price budget.ModelPrice,
 	usage.PromptTokens = usage.UncachedPromptTokens()
 	usage.CacheReadInPrompt = false
 	tokens := int64(usage.PromptTokens + usage.CacheCreationTokens + usage.CompletionTokens)
-	var cost int64
-	if priceErr == nil {
-		incurred, err := price.IncurredCost(usage)
-		if err != nil {
-			return fmt.Errorf("price model usage: %w", err)
+	if priceErr != nil {
+		r.usage.Add(usage)
+		err := r.budget.AddUnpricedUsage(tokens)
+		// A summary-only caller can discover missing pricing after the call.
+		if r.budget.Snapshot().Limits.CostMicrodollars > 0 {
+			return errors.Join(priceErr, err)
 		}
-		cost = int64(incurred)
-	} else if r.budget.Snapshot().Limits.CostMicrodollars > 0 {
-		return priceErr
+		return err
+	}
+	cost, err := price.IncurredCost(usage)
+	if err != nil {
+		return fmt.Errorf("price model usage: %w", err)
 	}
 	r.usage.Add(usage)
-	r.costMicrodollars += cost
-	return r.budget.AddUsage(tokens, cost)
+	return r.budget.AddUsage(tokens, int64(cost))
 }
 
 func withTaskRuntime(ctx context.Context, runtime *taskRuntime) context.Context {
@@ -322,8 +324,9 @@ func populateRuntimeResult(result *ExecutionResult, runtime *taskRuntime) {
 		return
 	}
 	runtime.usageMu.Lock()
+	result.Budget = runtime.budget.Snapshot()
 	result.Usage = runtime.usage
-	result.CostMicrodollars = runtime.costMicrodollars
+	result.CostMicrodollars = result.Budget.CostMicrodollars
 	runtime.usageMu.Unlock()
 
 	state, err := runtime.snapshot()

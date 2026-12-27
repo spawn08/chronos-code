@@ -7,6 +7,7 @@ import (
 	"github.com/spawn08/chronos/engine/model"
 
 	"github.com/spawn08/chronos-code/internal/execution"
+	"github.com/spawn08/chronos-code/internal/modelsdev"
 )
 
 // outputTokensHook sets the configured finite allowance for unary replies and
@@ -29,27 +30,24 @@ func (h outputTokensHook) Before(ctx context.Context, evt *hooks.Event) error {
 	if !ok || req == nil || req.MaxTokens > 0 {
 		return nil
 	}
+	provider, _ := evt.Metadata["provider"].(model.Provider)
+	modelID := req.Model
+	if modelID == "" && provider != nil {
+		modelID = provider.Model()
+	}
 	if streaming, _ := evt.Metadata["stream"].(bool); !streaming {
 		if h.unaryTokens > 0 {
-			req.MaxTokens = h.unaryTokens
-			if limit := model.KnownOutputLimit(req.Model); limit > 0 && limit < req.MaxTokens {
-				req.MaxTokens = limit
-			}
+			req.MaxTokens = capOutputTokens(modelID, h.unaryTokens, modelsdev.LimitsFor(modelID).Output)
 		}
 		return nil
 	}
-	provider, ok := evt.Metadata["provider"].(model.Provider)
-	if !ok || !anthropicMessagesProvider(provider) {
+	if provider == nil || !anthropicMessagesProvider(provider) {
 		return nil
 	}
 	if lease, ok := execution.OperationLeaseFromContext(ctx); ok && lease.Lease.Delivery.MaxCostMicrodollars > 0 {
 		return nil
 	}
-	modelID := req.Model
-	if modelID == "" {
-		modelID = provider.Model()
-	}
-	req.MaxTokens = anthropicOutputTokens(modelID)
+	req.MaxTokens = capOutputTokens(modelID, anthropicOutputTokens(modelID), modelsdev.LimitsFor(modelID).Output)
 	return nil
 }
 
@@ -58,3 +56,14 @@ func (outputTokensHook) After(context.Context, *hooks.Event) error { return nil 
 // anthropicOutputTokens returns an output allowance every listed model
 // family accepts, or 0 to keep the provider default.
 func anthropicOutputTokens(modelID string) int { return model.AnthropicOutputTokens(modelID) }
+
+// Clamp automatic allowances only. Explicit request limits are caller-owned.
+func capOutputTokens(modelID string, tokens, catalogLimit int) int {
+	if catalogLimit > 0 {
+		tokens = min(tokens, catalogLimit)
+	}
+	if limit := model.KnownOutputLimit(modelID); limit > 0 {
+		tokens = min(tokens, limit)
+	}
+	return tokens
+}
