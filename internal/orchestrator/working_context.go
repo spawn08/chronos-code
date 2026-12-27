@@ -129,7 +129,9 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	if h.pins != nil {
 		var recall []string
 		for _, pin := range h.pins(ctx) {
-			if pin.TurnScoped && pin.Content != "" {
+			if pin.TurnScoped && pin.Name == notePinName {
+				blocks = append(blocks, contextTailBlock{notePinName, pin.Content})
+			} else if pin.TurnScoped && pin.Content != "" {
 				recall = append(recall, pin.Content)
 			}
 		}
@@ -329,6 +331,13 @@ func renderContextBlock(ctx context.Context, messages []model.Message, blocks []
 		label := fmt.Sprintf("[source=%s sha256=%x]\n", block.source, sha256.Sum256([]byte(block.text)))
 		budget := max(0, perBlock-len(label)-1)
 		text := block.text
+		if block.source == notePinName && len(text) > budget {
+			text = fitNotePin(ctx, text, budget)
+			if text == "" {
+				continue
+			}
+			label = fmt.Sprintf("[source=%s sha256=%x]\n", block.source, sha256.Sum256([]byte(text)))
+		}
 		if len(text) > budget {
 			if _, ok := store.(storage.SessionFileStore); ok && storage.SessionFromContext(ctx) != "" {
 				id := fmt.Sprintf("context:%x", sha256.Sum256([]byte(block.source+"\x00"+anchor+"\x00"+block.text)))

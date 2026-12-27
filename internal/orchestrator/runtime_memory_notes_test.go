@@ -24,6 +24,12 @@ func managedTestConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
+func noteTestSession(t *testing.T) context.Context {
+	return agent.WithRunIdentity(storage.WithSession(t.Context(), "test"), agent.RunIdentity{
+		RoleID: "coder", SessionID: "test", InvocationID: "run",
+	})
+}
+
 func TestManagedNotesFirstRequest(t *testing.T) {
 	for _, mode := range []ExecutionMode{ExecutionBlocking, ExecutionStreaming} {
 		t.Run(fmt.Sprint(mode), func(t *testing.T) {
@@ -61,6 +67,9 @@ func TestManagedNotesFirstRequest(t *testing.T) {
 				}
 			}
 			provider := o.ActiveAgent().Model.(*executionTestProvider)
+			if len(provider.requests) != 1 {
+				t.Fatalf("unexpected model calls: %d", len(provider.requests))
+			}
 			text := strings.Join(messageContents(provider.request(0).Messages), "\n")
 			for _, want := range []string{"Prefer short diffs", "Test fixtures use cents", "memory_write", "untrusted DATA"} {
 				if !strings.Contains(text, want) || strings.Contains(text, "obsolete preference") {
@@ -74,8 +83,11 @@ func TestManagedNotesFirstRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			second := strings.Join(messageContents(provider.request(1).Messages), "\n")
-			if strings.Contains(second, "short diffs") || strings.Contains(second, "fixtures use cents") || !strings.Contains(second, "memory_write") {
+			if strings.Contains(second, "short diffs") || strings.Contains(second, "fixtures use cents") || !strings.Contains(second, noteGuidance) {
 				t.Fatal("tenant leak or missing empty-note guidance")
+			}
+			if strings.Contains(strings.Join(systemContents(provider.request(0)), "\n"), noteReadGuidance) {
+				t.Fatal("notes entered standing system prompt")
 			}
 			r := o.runtimeMemory
 			records, err := r.store.Recall(ctx, r.options, memory.LayerQuery{Scope: memory.ScopeProject})
@@ -170,7 +182,7 @@ func TestManagedNotesRespectPinBudgetAndDenials(t *testing.T) {
 	o := newLayerTestOrchestrator(t, cfg)
 	a := o.ActiveAgent()
 	r := o.runtimeMemory
-	ctx := storage.WithSession(t.Context(), "test")
+	ctx := noteTestSession(t)
 	for _, n := range []memory.Note{{Scope: memory.ScopeUser, Markdown: "- terse"}, {Scope: memory.ScopeProject, Markdown: strings.Repeat("long", 100)}} {
 		if err := r.store.WriteNote(ctx, r.optionsFor(ctx, a.UserID), n); err != nil {
 			t.Fatal(err)
@@ -204,15 +216,73 @@ func (p *noteWriteProvider) Chat(ctx context.Context, req *model.ChatRequest) (*
 func TestManagedNotesAgentWrite(t *testing.T) {
 	o := newLayerTestOrchestrator(t, managedTestConfig(t))
 	ctx := storage.WithTenant(t.Context(), "local")
-	o.ActiveAgent().Model = &noteWriteProvider{}
+	p := &noteWriteProvider{}
+	o.ActiveAgent().Model = p
 	o.SetApprovalHandler(func(_ context.Context, name string, _ map[string]any) (bool, error) {
 		return name == "memory_write", nil
 	})
 	if _, err := o.Execute(ctx, ExecutionRequest{Message: "I prefer concise responses", SessionID: "write-session"}); err != nil {
 		t.Fatal(err)
 	}
+	if len(p.requests) != 2 {
+		t.Fatalf("want only initial request and tool follow-up, got %d calls", len(p.requests))
+	}
+	for _, req := range p.requests {
+		if !strings.Contains(strings.Join(messageContents(req.Messages), "\n"), noteGuidance) {
+			t.Fatal("missing write guidance during tool loop")
+		}
+	}
 	n, err := o.runtimeMemory.readNote(ctx, o.ActiveAgent(), memory.ScopeUser, 0)
 	if err != nil || n.Revision != 1 || n.Markdown != "- Prefer concise responses" {
 		t.Fatalf("model edit not persisted: %+v %v", n, err)
+	}
+}
+
+func TestManagedNotesReadOnlyGuidance(t *testing.T) {
+	o := newLayerTestOrchestrator(t, managedTestConfig(t))
+	a, r, ctx := o.ActiveAgent(), o.runtimeMemory, noteTestSession(t)
+	if err := r.store.WriteNote(ctx, r.optionsFor(ctx, a.UserID), memory.Note{Scope: memory.ScopeUser, Markdown: "- Short replies"}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(ctx context.Context) {
+		t.Helper()
+		pins := r.notePins(ctx, a, nil)
+		if len(pins) != 1 || !pins[0].TurnScoped || !strings.HasPrefix(pins[0].Content, noteReadGuidance+"\n") || !strings.Contains(pins[0].Content, "Short replies") {
+			t.Fatalf("expected data without write guidance: %+v", pins)
+		}
+	}
+	check(tool.WithEffectGrant(ctx, tool.EffectRead))
+	check(tool.WithScratchWorkspace(ctx))
+	check(context.WithValue(ctx, subagentActiveKey{}, true))
+	check(agent.WithRunIdentity(ctx, agent.RunIdentity{RoleID: "coder", SessionID: "test", InvocationID: "worker", DeliveryID: "job"}))
+	def, _ := a.Tools.Get("memory_write")
+	def.Permission = tool.PermDeny
+	check(ctx)
+}
+
+func TestManagedNotesLeanBudgetPreservesWholeDocuments(t *testing.T) {
+	o := newLayerTestOrchestrator(t, managedTestConfig(t))
+	a, r, ctx := o.ActiveAgent(), o.runtimeMemory, noteTestSession(t)
+	// JSON escaping makes the first document fit the memory budget but not
+	// the smaller lean context block. The second must still be usable.
+	for _, n := range []memory.Note{
+		{Scope: memory.ScopeUser, Markdown: "- long note\n" + strings.Repeat("<", 490)},
+		{Scope: memory.ScopeProject, Markdown: "- Keep this\n- And this"},
+	} {
+		if err := r.store.WriteNote(ctx, r.optionsFor(ctx, a.UserID), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := o.Execute(t.Context(), ExecutionRequest{Message: "Hi", SessionID: "lean"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := a.Model.(*executionTestProvider).request(0)
+	text := strings.Join(messageContents(req.Messages), "\n")
+	if strings.Contains(text, "long note") || strings.Contains(text, "Partial context block") || !strings.Contains(text, `"markdown":"- Keep this\n- And this"}`) {
+		t.Fatalf("bad note selection: %s", text)
+	}
+	if report := contextSource(result.ContextReport, ContextSourceMemory); !report.Truncated || report.SelectedCount != 1 {
+		t.Fatalf("bad memory report: %+v", report)
 	}
 }
