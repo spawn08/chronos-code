@@ -176,3 +176,33 @@ func TestTranscriptWebLinkAfterWrap(t *testing.T) {
 	}
 	t.Fatalf("missing link %q", ansi.Strip(m.transcriptView()))
 }
+
+func TestPreviewFollowsRelativeMarkdownLink(t *testing.T) {
+	for _, width := range []int{60, 108} {
+		m := newTestAppModel(t)
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		root := m.workspaceRoot()
+		if err := os.Mkdir(filepath.Join(root, "docs"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{"docs/readme.md": "[implementation](../src.go:2)", "src.go": "package foo\nfunc main() {}"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.Update(m.requestDocument("docs/readme.md")())
+		x := ansi.StringWidth(strings.Split(ansi.Strip(m.document.rows[0]), "src.go")[0])
+		if width >= 90 {
+			x += m.transcriptWidth() + 1
+		}
+		m.Update(tea.MouseClickMsg{X: x, Y: 1, Button: tea.MouseLeft})
+		_, cmd := m.Update(tea.MouseReleaseMsg{X: x, Y: 1, Button: tea.MouseLeft})
+		if cmd == nil {
+			t.Fatalf("no pane link: %q", m.document.rows)
+		}
+		m.Update(cmd())
+		if m.document.path != "src.go" || m.document.line != 2 {
+			t.Fatalf("got %s, %s", m.document.path, m.statusMsg)
+		}
+	}
+}

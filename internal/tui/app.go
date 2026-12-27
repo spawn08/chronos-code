@@ -669,9 +669,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = msg.err.Error()
 			return m, nil
 		}
-		if msg.path == "" {
+		if msg.path == "" { // browser launch
 			return m, nil
-		} // browser launch
+		}
 		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line, viewport: viewport.New()}
 		m.selection = transcriptSelection{}
 		m.reflowDocumentLayout()
@@ -683,6 +683,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseClickMsg:
 		mouse := msg.Mouse()
 		if mouse.Button == tea.MouseLeft {
+			if m.document != nil {
+				m.document.pressed = m.paneCell(mouse.Y, mouse.X)
+			}
 			m.pressTranscript(mouse.Y, mouse.X)
 		}
 		return m, nil
@@ -690,13 +693,22 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMotionMsg:
 		mouse := msg.Mouse()
 		if mouse.Button == tea.MouseLeft {
+			if m.document != nil {
+				m.document.pressed = nil
+			}
 			m.dragTranscript(mouse.Y, mouse.X)
 		}
 		return m, nil
 
 	case tea.MouseReleaseMsg:
 		mouse := msg.Mouse()
-		if target := m.clickedDocument(mouse.Y, mouse.X); mouse.Button == tea.MouseLeft && target != "" {
+		if mouse.Button != tea.MouseLeft {
+			return m, nil
+		}
+		if target := m.releasePaneLink(mouse.Y, mouse.X); target != "" {
+			return m, m.requestDocument(target)
+		}
+		if target := m.clickedDocument(mouse.Y, mouse.X); target != "" {
 			m.releaseTranscript()
 			m.selection = transcriptSelection{}
 			return m, m.requestDocument(target)

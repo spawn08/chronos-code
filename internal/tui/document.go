@@ -105,6 +105,9 @@ type documentPane struct {
 	path, text  string
 	viewport    viewport.Model
 	width, line int
+	rows        []string
+	wraps       map[int]string
+	pressed     *transcriptCell
 }
 
 type documentLoadedMsg struct {
@@ -230,7 +233,15 @@ func (m *appModel) resizeDocument() {
 			}
 			p.viewport.SetContent(strings.Join(lines, "\n"))
 		} else if ext == ".md" || ext == ".markdown" {
-			p.viewport.SetContent(RenderMarkdownLite(p.text, width))
+			p.rows = strings.Split(renderMarkdownLite(p.text, width, wrapTranscriptText), "\n")
+			p.wraps = make(map[int]string)
+			for i, row := range p.rows {
+				if body, mark := takeTranscriptWrap(row); mark != "" {
+					p.rows[i] = body
+					p.wraps[i] = mark
+				}
+			}
+			p.viewport.SetContentLines(p.rows)
 		} else {
 			p.viewport.SetContent(wrapText(strings.ReplaceAll(p.text, "\t", "    "), width))
 		}
@@ -287,6 +298,43 @@ func (m *appModel) clickedDocument(row, col int) string {
 	if v != &m.viewport || !s.dragging || s.word || s.anchor != s.end || row < top || row >= top+v.Height() || col < 0 || col >= v.Width() || transcriptPosition(v, top, row, col) != s.pressed {
 		return ""
 	}
+	return s.linkAtPress()
+}
+
+func (m *appModel) paneCell(row, col int) *transcriptCell {
+	if !m.mouseCapture || !m.documentPointer(row, col) || row < 1 || row > m.document.viewport.Height() || m.picker != nil || m.wizard != nil || m.searching {
+		return nil
+	}
+	if m.width >= 90 {
+		col -= m.transcriptWidth() + 1
+	}
+	y := row - 1 + m.document.viewport.YOffset()
+	if y >= len(m.document.rows) || col < 0 || col >= m.document.width {
+		return nil
+	}
+	return &transcriptCell{y, col}
+}
+
+func (m *appModel) releasePaneLink(row, col int) string {
+	p := m.document
+	if p == nil || p.pressed == nil {
+		return ""
+	}
+	pressed := p.pressed
+	p.pressed = nil
+	if at := m.paneCell(row, col); at == nil || *at != *pressed {
+		return ""
+	}
+	hit := transcriptSelection{rows: p.rows, wraps: p.wraps, pressed: *pressed}
+	target := hit.linkAtPress()
+	if target == "" || browser.WebURL(target) || filepath.IsAbs(target) {
+		return target
+	}
+	return filepath.Join(filepath.Dir(p.path), target)
+}
+
+func (s transcriptSelection) linkAtPress() string {
+	col := s.pressed.col
 	lines := s.rows
 	start, end := s.pressed.row, s.pressed.row
 	for start > 0 && s.wraps[start-1] != "" {
@@ -325,7 +373,16 @@ func (m *appModel) clickedDocument(row, col int) string {
 // another host. Use terminal cells rather than bytes for wide characters.
 func linkAtCell(plain string, clicked int) string {
 	pos, cell := 0, 0
-	for _, span := range documentDisplayLink.FindAllStringSubmatchIndex(plain, -1) {
+	for pos < len(plain) {
+		span := documentDisplayLink.FindStringSubmatchIndex(plain[pos:])
+		if span == nil {
+			break
+		}
+		for i, index := range span {
+			if index >= 0 {
+				span[i] += pos
+			}
+		}
 		start, end := span[0], span[1]
 		cell += ansi.StringWidth(plain[pos:start])
 		pos = start
