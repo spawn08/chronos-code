@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,5 +69,27 @@ func BenchmarkTranscriptStreamFrame(b *testing.B) {
 		m.activeTurnItems[0].rendered = ""
 		m.refreshViewport()
 		_ = m.View()
+	}
+}
+
+func TestStreamingRowsMatchFullTranscript(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	m.sending = true
+	m.appendTurnText("active 界")
+	for _, history := range []string{"", "first" + transcriptPrompt + "\nsecond" + transcriptWrapSpace + "\nthird", strings.Repeat("line\n", maxViewportLines), strings.Repeat("界", maxRenderBytes/3)} {
+		m.blocks = []string{history}
+		m.blockSources = nil
+		m.finalizedDirty = true
+		for _, text := range []string{"short", "multi\n\nline", strings.Repeat("wrap 界 ", 50)} {
+			m.activeTurnItems[0].content = text
+			m.activeTurnItems[0].rendered = ""
+			m.refreshViewportNow()
+			rows, wraps, prompts := m.viewport.rows, m.transcriptWraps, m.transcriptPrompts
+			m.setViewportContent(m.renderTranscript())
+			if !slices.Equal(rows, m.viewport.rows) || !maps.Equal(wraps, m.transcriptWraps) || !maps.Equal(prompts, m.transcriptPrompts) {
+				t.Fatalf("stream differs from full render at %d history bytes and %d active bytes", len(history), len(text))
+			}
+		}
 	}
 }

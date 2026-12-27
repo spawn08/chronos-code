@@ -11,9 +11,9 @@ Apple M4 Pro, macOS arm64, Go 1.26.0, 120 × 32 terminal cells. Entries are medi
 | Click, 30 input rows | 2.43 µs | 2.70 µs | 4,025 → 634 B |
 | Click, 3,000 input rows | 51.84 µs | 2.71 µs | 207,863 → 634 B |
 | Drag frame, 3,000 input rows | 34.89 µs | 29.18 µs | 17,215 → 13,450 B |
-| Stream frame | 1,815.77 µs | 213.06 µs | 221,838 → 209,376 B |
+| Stream frame | 1,815.77 µs | 34.97 µs | 221,838 → 39,636 B |
 
-Link detection adds a small fixed cost on short histories. Long histories benefit because a click no longer joins and rescans the entire transcript. The viewport measures only visible rows, but streaming still rebuilds a bounded transcript string.
+Link detection adds a small fixed cost on short histories. Long histories benefit because a click no longer joins and rescans the entire transcript. The viewport measures only visible rows. Streaming reuses history rows until history or layout changes, with a fallback for byte-limited tails.
 
 ```bash
 export GOTOOLCHAIN=go1.26.0

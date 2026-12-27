@@ -405,6 +405,8 @@ type appModel struct {
 	blockBytes          int
 	trimmedBlocks       int
 	finalizedText       string
+	finalizedRows       []string // immutable raw rows, including selection markers
+	finalizedMarkers    bool
 	finalizedDirty      bool
 	finalizedCount      int
 	activeAgentText     strings.Builder
@@ -2380,6 +2382,10 @@ func (m *appModel) budgetActivityDetail(text string) string {
 }
 
 func (m *appModel) setViewportContent(s string) {
+	m.setViewportRows(lastNLines(s, maxViewportLines), strings.Contains(s, transcriptWrapSpace[:2]))
+}
+
+func (m *appModel) setViewportRows(rows []string, markers bool) {
 	if (m.selection.dragging && m.selection.viewport == &m.viewport) || (m.viewportFrozen && !m.followOutput) {
 		m.viewportDirty = true
 		return
@@ -2387,11 +2393,10 @@ func (m *appModel) setViewportContent(s string) {
 	if m.selection.viewport == &m.viewport {
 		m.selection = transcriptSelection{}
 	}
-	rows := lastNLines(s, maxViewportLines)
 	m.transcriptWraps, m.transcriptPrompts = nil, nil
 	// All three render markers share this UTF-8 prefix. Avoid a full rune
 	// scan over the transcript on each streaming frame.
-	if strings.Contains(s, transcriptWrapSpace[:2]) {
+	if markers {
 		for i, row := range rows {
 			body, mark := takeTranscriptWrap(row)
 			if mark != "" {
@@ -2458,7 +2463,7 @@ func (m *appModel) refreshViewport() {
 		m.viewportDirty = true
 		return
 	}
-	m.setViewportContent(m.renderTranscript())
+	m.refreshTranscriptRows()
 	if m.followOutput {
 		m.viewport.GotoBottom()
 		m.viewportViewValid = false
@@ -3814,6 +3819,7 @@ func (m *appModel) trimTranscript() {
 		trimmed++
 	}
 	if trimmed > 0 {
+		m.finalizedRows = nil
 		m.finalizedText = ""
 		m.finalizedCount = 0
 		m.finalizedDirty = true
@@ -3966,10 +3972,49 @@ func (m *appModel) settleTurnActivities(err error) {
 	}
 }
 
+// Streaming normally changes only the active turn. Reuse immutable history
+// strings and copy just the bounded slice of row headers; never mutate the
+// cached markers or a frozen selection. Keep the byte-cap path identical to
+// full rendering (it can split the first visible row at a UTF-8 boundary).
+func (m *appModel) refreshTranscriptRows() {
+	history, active := m.renderFinalizedTranscript(), m.renderActiveTranscript()
+	if history == "" || active == "" || len(history)+2+len(active) > maxRenderBytes {
+		m.setViewportContent(joinTranscript(history, active))
+		return
+	}
+	if m.finalizedRows == nil {
+		m.finalizedRows = strings.Split(history, "\n")
+		m.finalizedMarkers = strings.Contains(history, transcriptWrapSpace[:2])
+	}
+	tail := strings.Split(active, "\n")
+	keep := min(len(m.finalizedRows), maxViewportLines-len(tail)-1)
+	if keep <= 0 {
+		m.setViewportContent(joinTranscript(history, active))
+		return
+	}
+	rows := make([]string, keep+1+len(tail))
+	copy(rows, m.finalizedRows[len(m.finalizedRows)-keep:])
+	copy(rows[keep+1:], tail)
+	m.setViewportRows(rows, m.finalizedMarkers || strings.Contains(active, transcriptWrapSpace[:2]))
+}
+
 func (m *appModel) renderTranscript() string {
-	finalized := m.renderFinalizedTranscript()
-	if !m.sending {
+	return joinTranscript(m.renderFinalizedTranscript(), m.renderActiveTranscript())
+}
+
+func joinTranscript(finalized, active string) string {
+	if active == "" {
 		return finalized
+	}
+	if finalized == "" {
+		return boundedTextTail(active, maxRenderBytes, maxViewportLines)
+	}
+	return boundedTranscriptJoin([]string{finalized, active})
+}
+
+func (m *appModel) renderActiveTranscript() string {
+	if !m.sending {
+		return ""
 	}
 	var body string
 	if len(m.activeTurnItems) > 0 {
@@ -3984,13 +4029,9 @@ func (m *appModel) renderTranscript() string {
 		}
 	}
 	if body == "" {
-		return finalized
+		return ""
 	}
-	active := assistantHeader(m.displayAgentName(), m.viewport.Width()) + body
-	if finalized == "" {
-		return boundedTextTail(active, maxRenderBytes, maxViewportLines)
-	}
-	return boundedTranscriptJoin([]string{finalized, active})
+	return assistantHeader(m.displayAgentName(), m.viewport.Width()) + body
 }
 
 func (m *appModel) renderFinalizedTranscript() string {
@@ -4034,6 +4075,7 @@ func (m *appModel) renderFinalizedTranscript() string {
 		parts = append([]string{styleDim.Render(fmt.Sprintf("[%d older transcript blocks omitted]", m.trimmedBlocks))}, parts...)
 	}
 	m.finalizedText = boundedTranscriptJoin(parts)
+	m.finalizedRows = nil
 	m.finalizedCount = len(m.blocks)
 	m.finalizedDirty = false
 	return m.finalizedText
@@ -4219,6 +4261,7 @@ func progressLabel(toolCalls, subagents int, state string) string {
 
 func (m *appModel) invalidateRenderCache() {
 	m.finalizedDirty = true
+	m.finalizedRows = nil
 	m.finalizedText = ""
 	m.finalizedCount = 0
 	for i := range m.activeTurnItems {
