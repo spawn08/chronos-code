@@ -220,7 +220,7 @@ func (m *appModel) clickedDocument(row, col int) string {
 	if v != &m.viewport || !s.dragging || s.word || s.anchor != s.end || row < top || row >= top+v.Height() || col < 0 || col >= v.Width() || transcriptPosition(v, top, row, col) != s.pressed {
 		return ""
 	}
-	lines := strings.Split(s.source, "\n")
+	lines := s.rows
 	start, end := s.pressed.row, s.pressed.row
 	for start > 0 && s.wraps[start-1] != "" {
 		start--

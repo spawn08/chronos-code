@@ -505,7 +505,7 @@ func TestStreamingDoesNotForceViewportToBottomAfterPageUp(t *testing.T) {
 	m.followOutput = true
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
 	m.blocks = []string{strings.Repeat("line\n", 40)}
-	m.viewport.SetContent(m.renderTranscript())
+	m.setViewportContent(m.renderTranscript())
 	m.viewport.GotoBottom()
 
 	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})

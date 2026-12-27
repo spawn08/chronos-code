@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -101,7 +100,7 @@ func BenchmarkExpandedActivityRendering(b *testing.B) {
 		for _, cached := range []bool{false, true} {
 			b.Run(fmt.Sprintf("tools-%d/cached-%t", n, cached), func(b *testing.B) {
 				m := &appModel{toolsExpanded: true}
-				m.viewport = viewport.New()
+
 				m.viewport.SetWidth(120)
 				items := expandedBenchmarkItems(n)
 				if cached {
@@ -124,7 +123,7 @@ func BenchmarkExpandedActivityRendering(b *testing.B) {
 
 func BenchmarkInlinePlanPreview(b *testing.B) {
 	m := &appModel{}
-	m.viewport = viewport.New()
+
 	m.viewport.SetWidth(120)
 	item := turnItem{kind: turnItemActivity, activity: activityTool, content: "exit_plan_mode", plan: strings.Repeat("implementation step with words\n", 35000)}
 	b.ReportAllocs()

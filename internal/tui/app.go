@@ -387,7 +387,7 @@ type appModel struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	viewport       viewport.Model
+	viewport       transcriptViewport
 	input          textarea.Model
 	spin           spinner.Model
 	history        *History
@@ -644,7 +644,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		firstWindow := !m.ready
 		if !m.ready {
-			m.viewport = viewport.New()
+			m.viewport = transcriptViewport{}
 			m.viewport.SetWidth(contentWidth)
 			m.ready = true
 		} else {
@@ -711,10 +711,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.inspection.viewport, cmd = m.inspection.viewport.Update(msg)
 			return m, cmd
 		}
-		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
+		m.viewport.scrollWheel(msg)
 		m.afterViewportScroll()
-		return m, cmd
+		return m, nil
 
 	case tea.PasteMsg:
 		if m.approval == nil && m.inspection != nil && m.inspection.finding {
@@ -1095,10 +1094,13 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if m.ready && (msg.Code == tea.KeyPgUp || msg.Code == tea.KeyPgDown) {
-		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
+		step := m.viewport.Height()
+		if msg.Code == tea.KeyPgUp {
+			step = -step
+		}
+		m.viewport.SetYOffset(m.viewport.YOffset() + step)
 		m.afterViewportScroll()
-		return m, cmd
+		return m, nil
 	}
 	if m.ready && msg.Mod.Contains(tea.ModCtrl) && (msg.Code == tea.KeyUp || msg.Code == tea.KeyDown) {
 		if msg.Code == tea.KeyUp {
@@ -2352,7 +2354,9 @@ func (m *appModel) setViewportContent(s string) {
 	}
 	rows := lastNLines(s, maxViewportLines)
 	m.transcriptWraps, m.transcriptPrompts = nil, nil
-	if strings.ContainsAny(s, transcriptWrapSpace+transcriptWrapJoin+transcriptPrompt) {
+	// All three render markers share this UTF-8 prefix. Avoid a full rune
+	// scan over the transcript on each streaming frame.
+	if strings.Contains(s, transcriptWrapSpace[:2]) {
 		for i, row := range rows {
 			body, mark := takeTranscriptWrap(row)
 			if mark != "" {
@@ -2415,7 +2419,7 @@ func joinLayout(parts ...string) string {
 }
 
 func (m *appModel) refreshViewport() {
-	if m.selection.dragging && m.selection.viewport == &m.viewport {
+	if (m.selection.dragging && m.selection.viewport == &m.viewport) || (m.viewportFrozen && !m.followOutput) {
 		m.viewportDirty = true
 		return
 	}

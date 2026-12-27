@@ -38,6 +38,7 @@ type inspectionOverlay struct {
 	title    string
 	content  string
 	viewport viewport.Model
+	rows     []string
 	width    int
 	overview string
 	entries  []inspectionEntry
@@ -70,7 +71,8 @@ func (v *inspectionOverlay) resize(width, height int) {
 	v.viewport.SetHeight(max(1, height-4))
 	if v.width != width {
 		offset := v.viewport.YOffset()
-		v.viewport.SetContent(wrapText(ansi.Strip(v.content), width))
+		v.rows = strings.Split(wrapText(ansi.Strip(v.content), width), "\n")
+		v.viewport.SetContentLines(v.rows)
 		v.viewport.SetYOffset(offset)
 		v.width = width
 		if v.finding {
