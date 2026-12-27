@@ -333,6 +333,25 @@ func (h *contextGuardHook) reuseTrim(key, modelID string, limit int, counter mod
 	}
 	candidate := make([]model.Message, 0, len(trim.trimmed)+len(messages)-trim.baseLen)
 	candidate = append(candidate, trim.trimmed...)
+	// Opaque state is never fingerprinted or cached. Trimming removes whole
+	// older turns, so retained assistant messages are a suffix of the originals.
+	j := trim.baseLen
+	for i := len(candidate) - 1; i >= 0; i-- {
+		if candidate[i].Role != model.RoleAssistant {
+			continue
+		}
+		for j > 0 && messages[j-1].Role != model.RoleAssistant {
+			j--
+		}
+		if j == 0 {
+			return nil, nil, false
+		}
+		j--
+		candidate[i].ProviderState = messages[j].ProviderState
+	}
+	if model.AnthropicThinkingBoundToConversation(modelID) {
+		candidate = model.StripAnthropicThinking(candidate)
+	}
 	candidate = append(candidate, messages[trim.baseLen:]...)
 	if counter.CountTokens(candidate) > limit {
 		return nil, nil, false
@@ -354,6 +373,9 @@ func (h *contextGuardHook) rememberTrim(key, modelID string, original, trimmed [
 	trim := &contextTrim{modelID: modelID, baseLen: baseLen, base: base,
 		trimmed: append([]model.Message(nil), trimmed[:trimmedLen]...),
 		dropped: append([]ContextSourceKind(nil), dropped...)}
+	for i := range trim.trimmed {
+		trim.trimmed[i].ProviderState = nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.trims == nil {
@@ -382,13 +404,30 @@ func stableLen(messages []model.Message) int {
 	return n
 }
 
-// hashMessages fingerprints the serialized messages (provider-opaque state
-// is excluded by the model's JSON tags).
+// The SDK omits binary content and scope flags from JSON. Hash each
+// attachment separately so even moving bytes between two parts invalidates
+// the prefix. Opaque assistant state is supplied by the current request.
 func hashMessages(messages []model.Message) ([sha256.Size]byte, bool) {
 	var sum [sha256.Size]byte
 	digest := sha256.New()
 	if err := json.NewEncoder(digest).Encode(messages); err != nil {
 		return sum, false
+	}
+	for i, m := range messages {
+		if m.ProviderState != nil && m.Role != model.RoleAssistant {
+			return sum, false
+		}
+		if m.Uncached || m.TurnScoped {
+			fmt.Fprintf(digest, "%d:%t:%t;", i, m.Uncached, m.TurnScoped)
+		}
+		for _, part := range m.Parts {
+			hash := sha256.Sum256(part.Data)
+			digest.Write(hash[:])
+		}
+		for _, audio := range m.Audio {
+			hash := sha256.Sum256(audio.Data)
+			digest.Write(hash[:])
+		}
 	}
 	copy(sum[:], digest.Sum(nil))
 	return sum, true
