@@ -385,7 +385,6 @@ func linkAtCell(plain string, clicked int) string {
 		}
 		start, end := span[0], span[1]
 		cell += ansi.StringWidth(plain[pos:start])
-		pos = start
 		if clicked < cell {
 			break
 		}
@@ -395,7 +394,7 @@ func linkAtCell(plain string, clicked int) string {
 			pos, cell = end, next
 			continue
 		}
-		target := token
+		var target string
 		if span[2] >= 0 {
 			target = plain[span[2]:span[3]]
 		} else {
