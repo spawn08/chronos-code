@@ -4029,15 +4029,6 @@ func cloneTurnItems(items []turnItem) []turnItem {
 	return out
 }
 
-func turnHasText(items []turnItem) bool {
-	for _, item := range items {
-		if item.kind == turnItemText && item.content != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *appModel) buildAssistantBlock(items []turnItem, interrupted bool, err error) string {
 	return m.buildAssistantBlockNamed(items, interrupted, err, m.displayAgentName())
 }
