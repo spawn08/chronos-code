@@ -618,3 +618,19 @@ func TestGuardUsesServedWindowBeforeUnknownDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGuardSizesImagesIndependentlyOfTransport(t *testing.T) {
+	counter := guardTokenCounter{model.NewTokenCounter("gpt-4")}
+	msg := model.Message{Role: model.RoleUser, Content: "inspect"}
+	base := counter.CountTokens([]model.Message{msg})
+	for _, part := range []model.ContentPart{
+		{Type: "image_url", ImageURL: "https://example.invalid/image.jpg"},
+		{Type: "image_url", ImageURL: "data:image/png;base64," + strings.Repeat("aBcD", 20000)},
+		{Type: "input_image", Data: make([]byte, 60000)},
+	} {
+		msg.Parts = []model.ContentPart{part}
+		if got := counter.CountTokens([]model.Message{msg}) - base; got != 1200 {
+			t.Errorf("%s: image tokens=%d, want 1200", part.Type, got)
+		}
+	}
+}

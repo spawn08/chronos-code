@@ -470,7 +470,7 @@ func tokenCounterForEvent(evt *hooks.Event, modelID string) model.TokenCounter {
 }
 
 // guardTokenCounter includes attachment text/data and call IDs omitted by the
-// SDK counter. Binary media is conservatively estimated by encoded byte size;
+// SDK counter. Non-image binary data is estimated by encoded byte size;
 // exact provider-specific media accounting still belongs in the SDK.
 type guardTokenCounter struct{ model.TokenCounter }
 
@@ -482,8 +482,15 @@ func (c guardTokenCounter) CountTokens(messages []model.Message) int {
 			total += c.CountString(call.ID)
 		}
 		for _, part := range m.Parts {
-			total += c.CountString(part.Text) + c.CountString(part.ImageURL) + c.CountString(part.FileName)
-			total += (len(part.Data) + 2) / 3
+			total += c.CountString(part.Text) + c.CountString(part.FileName)
+			switch part.Type {
+			case "image", "input_image", "image_url":
+				// Providers tokenize the image, not its URL or base64 text.
+				// Use a fixed estimate when dimensions and detail are unknown.
+				total += 1200
+			default:
+				total += c.CountString(part.ImageURL) + (len(part.Data)+2)/3
+			}
 		}
 		for _, audio := range m.Audio {
 			total += c.CountString(audio.Transcript) + (len(audio.Data)+2)/3
