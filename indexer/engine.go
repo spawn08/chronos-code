@@ -22,11 +22,9 @@ import (
 
 	"github.com/spawn08/chronos-code/indexer/contracts"
 	"github.com/spawn08/chronos-code/indexer/docs"
-	"github.com/spawn08/chronos-code/indexer/extract/generic"
 	"github.com/spawn08/chronos-code/indexer/extract/golang"
 	"github.com/spawn08/chronos-code/indexer/extract/manifest"
 	"github.com/spawn08/chronos-code/indexer/extract/packs"
-	"github.com/spawn08/chronos-code/indexer/extract/treesitter"
 	"github.com/spawn08/chronos-code/indexer/facts"
 	"github.com/spawn08/chronos-code/indexer/precise"
 	"github.com/spawn08/chronos-code/indexer/scan"
@@ -36,7 +34,7 @@ import (
 
 // ExtractorVersion changes whenever extracted facts change shape or meaning;
 // an index written by another version is discarded and rebuilt.
-const ExtractorVersion = "syntax-14"
+const ExtractorVersion = "syntax-14" + parserProfile
 
 // Tunables.
 const (
@@ -116,7 +114,7 @@ type Stats struct {
 type Engine struct {
 	opts  Options
 	st    *store.Store
-	packs *generic.Extractor // every language but Go
+	packs *packExtractor // every language but Go
 
 	mu      sync.Mutex        // serializes indexing passes
 	modules map[string]string // go.mod dir (root-relative, "." for root) -> module path
@@ -229,7 +227,7 @@ func Open(opts Options) (*Engine, error) {
 	}
 	e := &Engine{
 		opts: opts, st: st, ready: make(chan struct{}),
-		packs: generic.New(treesitter.New(treesitter.Options{})),
+		packs: newPackExtractor(),
 	}
 	if opts.Precise {
 		ps, err := precise.OpenStore(filepath.Join(opts.Dir, "precise"))
