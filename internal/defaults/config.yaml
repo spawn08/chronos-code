@@ -12,7 +12,9 @@ tools:
   compression_threshold_tokens: 8000
   # Specialized schemas are discovered lazily; permissions and middleware still apply.
   deferred_schemas: true
-  core_tools: [file_read, file_edit, file_write, shell, skill, codebase_search, discover_tools, call_tool]
+  # Keep workspace I/O direct so routine edits need not go through the shell.
+  # Batch edits, code navigation and skills stay available through discovery.
+  core_tools: [file_read, file_edit, file_write, shell, discover_tools, call_tool]
   # With explicit unattended shell approval, use shell + discovery first.
   shell_first: true
   journal: true
@@ -54,6 +56,7 @@ learning:
   output_dir: ".chronos-code/learned"
 
 session:
+  usage_backend: auto
   auto_resume: false
   recall_prior_summaries: false
   max_history_turns: 0
@@ -136,9 +139,10 @@ ledger:
 claims:
   enabled: false
 
-# Opt in with "brave" and BRAVE_SEARCH_API_KEY in the environment.
+# Opt in with brave, openai, azure, or anthropic. See docs/docs/web-search.md.
 web_search:
   provider: ""
+  model: "" # Optional native search model (deployment name for Azure).
 
 # models.dev catalog: supplies model prices, context windows, and /model
 # picker entries. Cached at ~/.chronos-code/cache/models.json and refreshed in
@@ -171,11 +175,9 @@ defaults:
     effort: "medium"
     summary: false
   context:
-    max_tokens: 128000
-    # Fraction of max_tokens, counted locally (o200k) without the output
-    # reserve or tool schemas. 0.45 (~75K Claude tokens) compacts once, at one
-    # cut point, before the context guard's ~96K budget starts trimming and
-    # rewriting the provider prompt cache on later calls.
+    max_tokens: 400000
+    # The active model's known window can lower this ceiling. Compact early
+    # to leave room for output, tool schemas and tokenizer differences.
     summarize_threshold: 0.45
     preserve_recent_turns: 6
 
@@ -190,164 +192,6 @@ agents:
         permission: allow
       - name: file_write
         permission: require_approval
-      - name: file_list
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: file_grep
-        permission: allow
-      - name: shell
-        permission: require_approval
-    sub_agents:
-      - coder
-      - planner
-      - reviewer
-      - debugger
-      - researcher
-      - architect
-      - explainer
-      - tester
-      - security-auditor
-
-  - id: coder
-    name: Coding Agent
-    model:
-      provider: "anthropic"
-      model: "claude-sonnet-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_write
-        permission: require_approval
-      - name: file_list
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: file_grep
-        permission: allow
-      - name: shell
-        permission: require_approval
-    sub_agents:
-      - reviewer
-      - planner
-      - researcher
-      - tester
-
-  - id: planner
-    name: Planner
-    model:
-      provider: "anthropic"
-      model: "claude-sonnet-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_list
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: file_grep
-        permission: allow
-
-  - id: reviewer
-    name: Code Reviewer
-    model:
-      provider: "anthropic"
-      model: "claude-sonnet-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_grep
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: shell
-        permission: allow
-
-  - id: debugger
-    name: Debugger
-    model:
-      provider: "anthropic"
-      model: "claude-sonnet-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_grep
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: shell
-        permission: allow
-
-  - id: researcher
-    name: Researcher
-    model:
-      provider: "anthropic"
-      model: "claude-haiku-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_list
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: file_grep
-        permission: allow
-
-  - id: architect
-    name: Architect
-    model:
-      provider: "anthropic"
-      model: "claude-sonnet-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_list
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: file_grep
-        permission: allow
-
-  - id: explainer
-    name: Explainer
-    model:
-      provider: "anthropic"
-      model: "claude-haiku-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_list
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: file_grep
-        permission: allow
-
-  - id: tester
-    name: Tester
-    model:
-      provider: "anthropic"
-      model: "claude-sonnet-5-5"
-    tools:
-      - name: file_read
-        permission: allow
-      - name: file_list
-        permission: allow
-      - name: file_glob
-        permission: allow
-      - name: file_grep
-        permission: allow
-      - name: shell
-        permission: require_approval
-
-  - id: security-auditor
-    name: Security Auditor
-    model:
-      provider: "anthropic"
-      model: "claude-sonnet-5-5"
-    tools:
-      - name: file_read
-        permission: allow
       - name: file_list
         permission: allow
       - name: file_glob

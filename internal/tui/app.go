@@ -2,17 +2,21 @@ package tui
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
@@ -38,8 +42,8 @@ import (
 	"github.com/spawn08/chronos-code/internal/security"
 )
 
-// The workspace and status rows sit below the composer. Its two rules are
-// included in bottomView, not charged against the transcript twice.
+// The workspace sits above the transcript, and the status row below the composer.
+// Composer rules are included in bottomView.
 const (
 	workspaceHeight      = 1
 	minInputRows         = 1
@@ -255,6 +259,42 @@ func fetchModelPickerLiveCmd(ctx context.Context, orch *orchestrator.Orchestrato
 	}
 }
 
+type terminalClipboard struct{ text string }
+
+func (terminalClipboard) Error() string { return "native clipboard unavailable" }
+
+func writeNativeClipboard(text string) error {
+	if os.Getenv("SSH_CONNECTION") == "" {
+		if runtime.GOOS == "windows" {
+			if root := os.Getenv("SystemRoot"); root != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				// A BOM prevents clip.exe from decoding Unicode using the
+				// active console code page.
+				cmd := exec.CommandContext(ctx, filepath.Join(root, "System32", "clip.exe"))
+				cmd.Stdin = strings.NewReader(encodeWindowsClipboard(text))
+				if err := cmd.Run(); err == nil {
+					return nil
+				}
+			}
+		}
+		if err := clipboard.WriteAll(text); err == nil {
+			return nil
+		}
+	}
+	return terminalClipboard{text: text}
+}
+
+func encodeWindowsClipboard(text string) string {
+	units := utf16.Encode([]rune(text))
+	encoded := make([]byte, 2+2*len(units))
+	binary.LittleEndian.PutUint16(encoded, 0xfeff)
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(encoded[2+2*i:], unit)
+	}
+	return string(encoded)
+}
+
 type clipboardWriteResultMsg struct {
 	err      error
 	okStatus string
@@ -420,14 +460,13 @@ type appModel struct {
 	statusMsg    string
 	perf         frameTiming
 	followOutput bool
-	// mouseCapture defaults to true so the wheel scrolls the alt-screen
-	// transcript. Unshifted drag-select is impossible while this is on;
-	// copy uses shift+drag, Ctrl+Shift+C, and /copy. /mouse is an opt-out
-	// for unshifted terminal selection — do not default this to false to
-	// "fix copy", that regresses scrolling.
-	mouseCapture bool
-	bottomView   string
-	bottomModal  bool
+	// Capture wheel and drag-selection by default; /mouse hands selection to the terminal.
+	mouseCapture    bool
+	selection       transcriptSelection
+	document        *documentPane
+	documentRequest uint64
+	bottomView      string
+	bottomModal     bool
 
 	approval   *pendingApproval
 	wizard     *loginWizard
@@ -453,6 +492,8 @@ type appModel struct {
 	completionCache    []string
 	completionCached   bool
 	viewportViewCache  string
+	transcriptWraps    map[int]string
+	transcriptPrompts  map[int]bool
 	viewportViewValid  bool
 	viewportFrozen     bool
 	viewportDirty      bool
@@ -513,10 +554,10 @@ func RunTUI(orch *orchestrator.Orchestrator, stream bool) error {
 		ctx:            ctx,
 		cancel:         cancel,
 		input:          ta,
-		spin:           spinner.New(spinner.WithSpinner(spinner.MiniDot)),
+		spin:           newActivitySpinner(),
 		history:        history,
 		clipboardRead:  clipboard.ReadAll,
-		clipboardWrite: clipboard.WriteAll,
+		clipboardWrite: writeNativeClipboard,
 		mouseCapture:   true,
 		workDir:        wd,
 		followOutput:   true,
@@ -591,12 +632,10 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.perf.recordUpdateStart()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.selection = transcriptSelection{}
 		widthChanged := m.width != msg.Width
 		m.width, m.height = msg.Width, msg.Height
-		contentWidth := msg.Width
-		if contentWidth < 1 {
-			contentWidth = 1
-		}
+		contentWidth := m.transcriptWidth()
 		if widthChanged {
 			m.invalidateRenderCache()
 		}
@@ -620,12 +659,52 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshViewportNow()
 		return m, nil
 
+	case documentLoadedMsg:
+		if msg.id != m.documentRequest {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.statusMsg = msg.err.Error()
+			return m, nil
+		}
+		m.document = &documentPane{path: msg.path, text: msg.text, viewport: viewport.New()}
+		m.selection = transcriptSelection{}
+		m.reflowDocumentLayout()
+		return m, nil
+
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+
+	case tea.MouseClickMsg:
+		mouse := msg.Mouse()
+		if mouse.Button == tea.MouseLeft {
+			m.pressTranscript(mouse.Y, mouse.X)
+		}
+		return m, nil
+
+	case tea.MouseMotionMsg:
+		mouse := msg.Mouse()
+		if mouse.Button == tea.MouseLeft {
+			m.dragTranscript(mouse.Y, mouse.X)
+		}
+		return m, nil
+
+	case tea.MouseReleaseMsg:
+		mouse := msg.Mouse()
+		if target := m.clickedDocument(mouse.Y, mouse.X); target != "" {
+			m.selection = transcriptSelection{}
+			return m, m.requestDocument(target)
+		}
+		return m, m.releaseTranscriptAt(mouse.Y, mouse.X)
 
 	case tea.MouseWheelMsg:
 		if !m.ready || !m.mouseCapture {
 			return m, nil
+		}
+		if mouse := msg.Mouse(); m.documentPointer(mouse.Y, mouse.X) {
+			var cmd tea.Cmd
+			m.document.viewport, cmd = m.document.viewport.Update(msg)
+			return m, cmd
 		}
 		if m.inspection != nil && m.approval == nil {
 			var cmd tea.Cmd
@@ -918,6 +997,10 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case clipboardWriteResultMsg:
+		if fallback, ok := msg.err.(terminalClipboard); ok {
+			m.statusMsg = "copy sent to terminal"
+			return m, tea.SetClipboard(fallback.text)
+		}
 		if msg.err != nil {
 			m.statusMsg = "copy failed: " + msg.err.Error()
 			return m, nil
@@ -980,6 +1063,19 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.searching {
 		return m.handleSearchKey(msg)
+	}
+	if m.documentVisible() {
+		switch msg.String() {
+		case "esc":
+			m.closeDocument()
+			return m, nil
+		case "alt+up":
+			m.document.viewport.ScrollUp(3)
+			return m, nil
+		case "alt+down":
+			m.document.viewport.ScrollDown(3)
+			return m, nil
+		}
 	}
 	if matchesShortcut(msg, keys.Find) {
 		m.openInspection("Find in transcript", ansi.Strip(m.viewport.GetContent()))
@@ -1248,7 +1344,11 @@ func (m *appModel) viewportHeight() int {
 	if operational := m.renderOperationalBar(); operational != "" {
 		operationalHeight = lipgloss.Height(operational)
 	}
-	height := m.height - workspaceHeight - bottomHeight - statusHeight - operationalHeight
+	activityHeight := 0
+	if m.showActivityRow() {
+		activityHeight = 1
+	}
+	height := m.height - workspaceHeight - bottomHeight - statusHeight - operationalHeight - activityHeight
 	if height < 0 {
 		return 0
 	}
@@ -1281,6 +1381,7 @@ func (m *appModel) resizeViewport() {
 			}
 			m.viewportViewValid = false
 		}
+		m.resizeDocument()
 	}
 }
 
@@ -2242,11 +2343,35 @@ func (m *appModel) budgetActivityDetail(text string) string {
 }
 
 func (m *appModel) setViewportContent(s string) {
-	if m.viewportFrozen && !m.followOutput {
+	if (m.selection.dragging && m.selection.viewport == &m.viewport) || (m.viewportFrozen && !m.followOutput) {
 		m.viewportDirty = true
 		return
 	}
-	m.viewport.SetContentLines(lastNLines(s, maxViewportLines))
+	if m.selection.viewport == &m.viewport {
+		m.selection = transcriptSelection{}
+	}
+	rows := lastNLines(s, maxViewportLines)
+	m.transcriptWraps, m.transcriptPrompts = nil, nil
+	if strings.ContainsAny(s, transcriptWrapSpace+transcriptWrapJoin+transcriptPrompt) {
+		for i, row := range rows {
+			body, mark := takeTranscriptWrap(row)
+			if mark != "" {
+				if m.transcriptWraps == nil {
+					m.transcriptWraps = make(map[int]string)
+				}
+				m.transcriptWraps[i] = mark
+			}
+			if prompt, ok := strings.CutSuffix(body, transcriptPrompt); ok {
+				if m.transcriptPrompts == nil {
+					m.transcriptPrompts = make(map[int]bool)
+				}
+				m.transcriptPrompts[i] = true
+				body = prompt
+			}
+			rows[i] = body
+		}
+	}
+	m.viewport.SetContentLines(rows)
 	m.viewportViewValid = false
 	m.viewportDirty = false
 }
@@ -2290,7 +2415,7 @@ func joinLayout(parts ...string) string {
 }
 
 func (m *appModel) refreshViewport() {
-	if m.viewportFrozen && !m.followOutput {
+	if m.selection.dragging && m.selection.viewport == &m.viewport {
 		m.viewportDirty = true
 		return
 	}
@@ -2631,6 +2756,12 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 		m.statusMsg = "new session started"
 		m.followOutput = true
 		m.announceSession()
+	case "/preview":
+		if arg == "" {
+			m.closeDocument()
+			return m, nil
+		}
+		return m, m.requestDocument(strings.Trim(arg, `"`))
 	case "/copy":
 		content, okStatus, err := m.copyText(arg)
 		if err != nil {
@@ -2803,9 +2934,10 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 	case "/sandbox":
 		m.appendSystem(m.orch.SandboxStatus())
 	case "/mouse":
+		m.selection = transcriptSelection{}
 		m.mouseCapture = !m.mouseCapture
 		if m.mouseCapture {
-			m.statusMsg = "mouse scrolling on · shift+drag or ctrl+shift+c to copy"
+			m.statusMsg = "mouse scrolling on · drag to copy · shift+drag for terminal selection"
 		} else {
 			m.statusMsg = "mouse scrolling off · drag selects text · pgup/pgdown still scroll"
 		}
@@ -3206,13 +3338,13 @@ func (m *appModel) handleContextCommand() {
 	var b strings.Builder
 	fmt.Fprintf(&b, "model: %s / %s\n", provider, modelID)
 	if info, ok := modelinfo.Lookup(provider, modelID); ok {
-		fmt.Fprintf(&b, "context window: %s tokens\n", formatTokenCount(info.ContextWindow))
+		fmt.Fprintf(&b, "advertised model window: %s tokens\n", formatTokenCount(info.ContextWindow))
 	} else {
-		b.WriteString("context window: unknown (model not in registry)\n")
+		b.WriteString("advertised model window: unknown (model not in registry)\n")
 	}
 	fmt.Fprintln(&b, m.usageSummary())
-	if contextTokens := m.lastKnownUsage.WindowTokens(); contextTokens > 0 {
-		fmt.Fprintf(&b, "latest model context: %s tokens\n", formatTokenCount(contextTokens))
+	if window := m.currentWindow(); window.used > 0 {
+		fmt.Fprintf(&b, "last request input / enforced window: %s\n", window.label())
 	}
 	if status := m.orch.BudgetStatusLine(); status != "" {
 		fmt.Fprintln(&b, status)
@@ -3286,7 +3418,7 @@ func usageBreakdown(label string, cost budget.SessionCost, models, tools int) st
 	return fmt.Sprintf("%s: total input %d │ output %d │ cost %s\n"+
 		"  uncached %d (incl. %d cache-write tokens) │ cached %d │ reuse %s\n"+
 		"  %s │ %s",
-		label, total, cost.OutputTokens, formatCost(cost.SpentMicrodollars, cost.UnpricedCalls),
+		label, total, cost.OutputTokens, formatSessionCost(cost),
 		uncached, cost.CacheCreationTokens, cost.CacheReadTokens, reuse, pluralize(models, "model call", "model calls"), pluralize(tools, "tool call", "tool calls"))
 }
 
@@ -3295,17 +3427,16 @@ func (m *appModel) usageSummary() string {
 	turn.InputTokens, turn.OutputTokens, turn.CacheReadTokens, turn.CacheCreationTokens = m.turnUsageCounts()
 	session := m.orch.SessionCost()
 	stats := m.orch.SessionCacheStats(m.ctx)
-	contextTokens := int64(m.lastKnownUsage.WindowTokens())
-	if contextTokens == 0 {
-		contextTokens = turn.InputTokens + turn.CacheReadTokens + turn.CacheCreationTokens + turn.OutputTokens
-	}
-	summary := fmt.Sprintf("%s │ %d subagents │ context %d\n%s\n"+
+	summary := fmt.Sprintf("%s │ %d subagents\n%s\n"+
 		"Session prompt prefix: locally observed changes, not provider evictions\n"+
 		"  tool schemas %d │ system prompt %d │ project instructions %d\n"+
 		"  other %d │ compactions %d",
-		usageBreakdown("Last turn", turn, m.lastModelCalls, m.lastToolCalls), m.lastSubagents, contextTokens,
+		usageBreakdown("Last turn", turn, m.lastModelCalls, m.lastToolCalls), m.lastSubagents,
 		usageBreakdown("Session", session, stats.ModelCalls, stats.ToolCalls),
 		stats.ToolSchemas, stats.SystemPrompt, stats.ProjectInstructions, stats.Other, stats.Compactions)
+	if session.HistoryIncomplete {
+		summary += "\nHistorical usage is incomplete; only recorded spend is included."
+	}
 	if session.UnpricedCalls > 0 {
 		summary += fmt.Sprintf("\nunpriced: %d model calls this session have no price entry; add the model to .chronos-code/pricing.yaml", session.UnpricedCalls)
 	}
@@ -3358,15 +3489,25 @@ func formatCost(cost budget.Microdollars, unpricedCalls int64) string {
 	}
 }
 
+func formatSessionCost(cost budget.SessionCost) string {
+	if cost.HistoryIncomplete {
+		if cost.SpentMicrodollars == 0 {
+			return "unknown"
+		}
+		return formatCost(cost.SpentMicrodollars, max(1, cost.UnpricedCalls))
+	}
+	return formatCost(cost.SpentMicrodollars, cost.UnpricedCalls)
+}
+
 // sessionCostSegment is the always-visible status bar session cost, or ""
 // before the session has made any model call.
 func (m *appModel) sessionCostSegment() string {
 	session := m.orch.SessionCost()
 	if session.InputTokens == 0 && session.OutputTokens == 0 && session.CacheReadTokens == 0 &&
-		session.CacheCreationTokens == 0 && session.UnpricedCalls == 0 {
+		session.CacheCreationTokens == 0 && session.UnpricedCalls == 0 && session.SpentMicrodollars == 0 && !session.HistoryIncomplete {
 		return ""
 	}
-	return formatCost(session.SpentMicrodollars, session.UnpricedCalls)
+	return formatSessionCost(session)
 }
 
 func (m *appModel) transcriptBytes() int {
@@ -3452,7 +3593,7 @@ func (m *appModel) refreshPrompt() {
 	if m.width > 0 {
 		m.input.SetWidth(max(1, m.width-inputBoxPaddingWidth))
 	}
-	hint := "Ask chronos-code to build or explain something…"
+	hint := "Ask anything · / commands · @ files"
 	if !m.signedIn() {
 		hint = "Sign in with /login or ctrl+l"
 		if m.input.Width() < ansi.StringWidth(hint) {
@@ -3779,14 +3920,20 @@ func (m *appModel) renderTranscript() string {
 	if !m.sending {
 		return finalized
 	}
-	body := styleDim.Render(m.spin.View() + " thinking...")
+	var body string
 	if len(m.activeTurnItems) > 0 {
 		body = m.renderTurnItems()
 	}
 	if m.steering != nil {
 		for _, text := range m.steering.Pending() {
-			body += "\n\n" + renderSteeringNote("you · waiting for the current step", boundedTextTail(text, maxItemRenderBytes, maxViewportLines), m.viewport.Width())
+			if body != "" {
+				body += "\n\n"
+			}
+			body += renderTurnThread(renderSteeringNote("you · waiting for the current step", boundedTextTail(text, maxItemRenderBytes, maxViewportLines), turnBodyWidth(m.viewport.Width())), m.viewport.Width(), "├")
 		}
+	}
+	if body == "" {
+		return finalized
 	}
 	active := assistantHeader(m.displayAgentName(), m.viewport.Width()) + body
 	if finalized == "" {
@@ -3882,15 +4029,6 @@ func cloneTurnItems(items []turnItem) []turnItem {
 	return out
 }
 
-func turnHasText(items []turnItem) bool {
-	for _, item := range items {
-		if item.kind == turnItemText && item.content != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *appModel) buildAssistantBlock(items []turnItem, interrupted bool, err error) string {
 	return m.buildAssistantBlockNamed(items, interrupted, err, m.displayAgentName())
 }
@@ -3907,11 +4045,14 @@ func (m *appModel) buildAssistantBlockNamed(items []turnItem, interrupted bool, 
 		if strings.Contains(err.Error(), "token budget exceeded for session") {
 			message += "\n\nThis session has reached its cumulative token limit. Use /compact to summarize history and reset its budget. Use /clear to start a fresh session (active conversation context is discarded). Completed actions were not replayed."
 		}
-		b.WriteString(wrapText(styleError.Render(message), m.viewport.Width()))
+		b.WriteString(renderTurnThread(wrapText(styleError.Render(message), turnBodyWidth(m.viewport.Width())), m.viewport.Width(), "└"))
 		return b.String()
 	}
-	if interrupted && !turnHasText(items) {
-		b.WriteString(styleDim.Render("interrupted"))
+	if interrupted {
+		if rendered := m.renderItemList(items); rendered != "" {
+			b.WriteString(rendered + "\n" + turnThreadGap(m.viewport.Width()) + "\n")
+		}
+		b.WriteString(renderTurnThread(styleDim.Render("interrupted"), m.viewport.Width(), "└"))
 		return b.String()
 	}
 	b.WriteString(m.renderItemList(items))
@@ -3963,34 +4104,39 @@ func (m *appModel) renderExpandedItems(items []turnItem) string {
 		item := &items[i]
 		if i > 0 {
 			if item.kind == turnItemText || items[i-1].kind == turnItemText {
-				b.WriteString("\n\n")
+				b.WriteString("\n" + turnThreadGap(m.viewport.Width()) + "\n")
 			} else {
 				b.WriteByte('\n')
 			}
 		}
-		if item.kind == turnItemActivity && item.activity == activityTool && (i == 0 || items[i-1].kind != turnItemActivity || items[i-1].activity != activityTool) {
-			b.WriteString(truncateToWidth(styleDim.Render("  ctrl+o collapse · /inspect · /diff"), m.viewport.Width()) + "\n")
-		}
-		b.WriteString(m.renderOneItem(item))
+		b.WriteString(m.renderThreadItem(item))
 	}
 	return b.String()
 }
 
+func (m *appModel) renderThreadItem(item *turnItem) string {
+	mark := "├"
+	if item.kind == turnItemReceipt {
+		mark = "│"
+	}
+	return renderTurnThread(m.renderOneItem(item), m.viewport.Width(), mark)
+}
+
 func (m *appModel) renderOneItem(item *turnItem) string {
+	width := turnBodyWidth(m.viewport.Width())
 	content := boundedTextTail(item.content, maxItemRenderBytes, maxViewportLines)
 	if item.kind == turnItemReceipt {
-		return styleDim.Render(wrapText(content, m.viewport.Width()))
+		return styleDim.Render(wrapAttachmentReceipt(content, width))
 	}
 	if item.kind == turnItemSteer {
-		return renderSteeringNote("you · added to task", content, m.viewport.Width())
+		return renderSteeringNote("you · added to task", content, width)
 	}
 	if item.kind == turnItemActivity {
 		return m.renderActivityItem(item, content)
 	}
-	width := m.viewport.Width()
 	live := m.sending && !item.settled
 	if live && strings.ContainsRune(content, '\n') && !strings.ContainsRune(content, '\x1b') {
-		item.rendered = item.liveText.wrap(item.content, width)
+		item.rendered = item.liveText.wrapWith(item.content, width, wrapTranscriptText)
 		item.renderedWidth = width
 		return item.rendered
 	}
@@ -3999,9 +4145,9 @@ func (m *appModel) renderOneItem(item *turnItem) string {
 	}
 	item.liveText.reset()
 	if live {
-		item.rendered = wrapText(content, width)
+		item.rendered = wrapTranscriptText(content, width)
 	} else {
-		item.rendered = RenderMarkdownLite(content, width)
+		item.rendered = renderMarkdownLite(content, width, wrapTranscriptText)
 	}
 	item.renderedWidth = width
 	return item.rendered
@@ -4049,18 +4195,24 @@ func (m *appModel) View() tea.View {
 	if body == "" {
 		body = m.transcriptView()
 	}
-	parts := []string{body}
+	parts := make([]string, 0, 6)
 	if m.inspection != nil && m.approval == nil {
-		parts[0] = m.inspection.View()
+		body = m.inspection.View()
+	} else if m.documentVisible() {
+		body = m.documentView(body)
+	}
+	parts = append(parts, body)
+	if m.inspection == nil || m.approval != nil {
+		if m.showActivityRow() {
+			parts = append(parts, m.renderActivityRow())
+		}
+		parts = append(parts, m.bottomView)
 	}
 	if operational := m.renderOperationalBar(); operational != "" {
 		parts = append(parts, operational)
 	}
-	if m.inspection == nil || m.approval != nil {
-		parts = append(parts, m.bottomView)
-	}
 	parts = append(parts, m.renderHeaderBar(), m.renderStatusBar())
-	view := tea.View{Content: joinLayout(parts...), AltScreen: true}
+	view := tea.View{Content: m.highlightTranscript(joinLayout(parts...)), AltScreen: true}
 	if m.mouseCapture {
 		view.MouseMode = tea.MouseModeCellMotion
 	}

@@ -171,6 +171,9 @@ func (o *Orchestrator) ResumeSession(ctx context.Context, sessionID string) (str
 	if err := o.sessionMgr.Ensure(ctx, sessionID, agentID); err != nil {
 		return "", fmt.Errorf("resume session %s: %w", sessionID, err)
 	}
+	if err := o.restoreSessionUsage(ctx, sessionID); err != nil {
+		return "", fmt.Errorf("resume session %s accounting: %w", sessionID, err)
+	}
 	o.sessionMu.Lock()
 	o.sessions[agentID] = sessionID
 	o.sessionMu.Unlock()

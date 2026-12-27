@@ -41,8 +41,9 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 		"working_dir": map[string]any{"type": "string"},
 	}
 	if shells != nil {
-		description += " Background jobs return shell_id: await_shell to wait (optionally for a pattern), kill_shell to stop. Never poll with sleep. " +
+		description += " Set run_in_background for immediate return. Background jobs return shell_id: list_shells to inspect, await_shell to wait (optionally for a pattern), kill_shell to stop. Never poll with sleep. " +
 			"Returns the last 30 KiB; full output in log_path."
+		properties["run_in_background"] = map[string]any{"type": "boolean", "description": "Start in the background without waiting; overrides block_until_ms"}
 		properties["block_until_ms"] = map[string]any{
 			"type":        "integer",
 			"minimum":     0,
@@ -78,7 +79,11 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 			if err != nil {
 				return nil, err
 			}
+			detach, _ := args["run_in_background"].(bool)
 			if policy, mandatory := mandatorySandbox(ctx); mandatory {
+				if detach {
+					return nil, fmt.Errorf("shell: run_in_background is unavailable in the mandatory container sandbox")
+				}
 				if _, err := workspaceDirectory(builtins.WorkspaceRoot(ctx, workspace), dir); err != nil {
 					return nil, fmt.Errorf("shell: mandatory sandbox only mounts the workspace: %w", err)
 				}
@@ -99,6 +104,9 @@ func NewBackgroundShellTool(workspace string, timeout time.Duration, policy *Pol
 				return map[string]any{"stdout": result.Stdout, "stderr": result.Stderr, "exit_code": result.ExitCode}, nil
 			}
 			if shells != nil {
+				if detach {
+					return shells.start(ctx, command, dir, 0)
+				}
 				yield := min(defaultYield, timeout)
 				if ms, ok := numberArg(args["block_until_ms"]); ok && ms >= 0 {
 					yield = min(time.Duration(ms)*time.Millisecond, timeout)

@@ -183,6 +183,8 @@ func TestExecuteKeepsActiveAgentAndAppliesModel(t *testing.T) {
 		},
 	}
 
+	orch.agents["coder"].SubAgents = []*agent.Agent{orch.agents["debugger"]}
+
 	result, err := orch.Execute(context.Background(), ExecutionRequest{Message: "fix this bug across multiple files"})
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)

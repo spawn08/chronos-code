@@ -33,6 +33,23 @@ type journalCall struct {
 	Dispatch     *journalCall    `json:"dispatch,omitempty"`
 }
 
+// Deferred calls can wrap contextual edits, which in turn dispatch file_write.
+func (c *journalCall) dispatchFor(name string) *journalCall {
+	for current := c; current != nil; current = current.Dispatch {
+		if current.Name == name {
+			return current
+		}
+	}
+	return nil
+}
+
+func (c *journalCall) leaf() *journalCall {
+	for c.Dispatch != nil {
+		c = c.Dispatch
+	}
+	return c
+}
+
 type journalRound struct {
 	Invocation    string        `json:"invocation"`
 	Model         string        `json:"model,omitempty"`
@@ -138,11 +155,11 @@ func (j *interactiveJournal) Before(ctx context.Context, evt *hooks.Event) error
 			if err := j.refreshSupervisedReceipt(ctx, call); err != nil {
 				return err
 			}
-			if call.Dispatch != nil {
-				if call.Dispatch.State == "completed" {
-					call.State, call.Result, call.Error = "completed", call.Dispatch.Result, call.Dispatch.Error
-				} else if j.reconcileWrite(ctx, call.Dispatch) {
-					call.Dispatch.State = "reconciled"
+			if dispatched := call.leaf(); dispatched != call && (call.State == "started" || call.State == "uncertain") {
+				if dispatched.State == "completed" {
+					call.State, call.Result, call.Error = "completed", dispatched.Result, dispatched.Error
+				} else if j.reconcileWrite(ctx, dispatched) {
+					dispatched.State = "reconciled"
 					call.State, call.Result = "reconciled", json.RawMessage(`{"recovered":true,"status":"written"}`)
 				}
 			}
@@ -161,9 +178,7 @@ func (j *interactiveJournal) Before(ctx context.Context, evt *hooks.Event) error
 				} else {
 					content = "Interrupted tool has an unknown outcome. Inspect the destination or saved artifacts; do not repeat its effects."
 					call.State = "uncertain"
-					if call.Dispatch != nil {
-						call.Dispatch.State = "uncertain"
-					}
+					call.leaf().State = "uncertain"
 				}
 				call.Result, err = json.Marshal(content)
 				if err != nil {
@@ -233,9 +248,7 @@ func (j *interactiveJournal) Before(ctx context.Context, evt *hooks.Event) error
 			if old.ID == id && old.Name != evt.Name && old.Dispatch == nil {
 				continue
 			}
-			if old.Dispatch != nil {
-				old = *old.Dispatch
-			}
+			old = *old.leaf()
 			name, arguments := journalEffect(evt.Name, string(encoded))
 			oldName, oldArguments := journalEffect(old.Name, old.Arguments)
 			if (old.State == "uncertain" || old.State == "started" || old.State == "running" || old.State == "reconciled") && oldName == name && canonicalArgs(oldArguments) == canonicalArgs(arguments) {
@@ -255,10 +268,11 @@ func (j *interactiveJournal) Before(ctx context.Context, evt *hooks.Event) error
 		found := false
 		for i := range round.Calls {
 			if round.Calls[i].ID == id {
-				call := &round.Calls[i]
-				if call.Name != evt.Name {
-					call.Dispatch = &journalCall{ID: id, Name: evt.Name, Arguments: string(encoded)}
-					call = call.Dispatch
+				call := round.Calls[i].dispatchFor(evt.Name)
+				if call == nil {
+					parent := round.Calls[i].leaf()
+					call = &journalCall{ID: id, Name: evt.Name, Arguments: string(encoded)}
+					parent.Dispatch = call
 				}
 				call.State = "started"
 				if evt.Name == "file_write" || evt.Name == "file_edit" {
@@ -313,7 +327,7 @@ func (j *interactiveJournal) After(ctx context.Context, evt *hooks.Event) error 
 			}
 			prior.Recovered = true
 			for _, call := range append(append([]journalCall(nil), prior.Calls...), prior.Uncertain...) {
-				if call.State == "running" || call.Dispatch != nil && call.Dispatch.State == "running" {
+				if call.State == "running" || call.leaf().State == "running" {
 					prior.Recovered, prior.NeedsRecovery = false, true
 				}
 			}
@@ -364,12 +378,9 @@ func (j *interactiveJournal) After(ctx context.Context, evt *hooks.Event) error 
 				continue
 			}
 			matched = true
-			call := &round.Calls[i]
-			if call.Name != evt.Name {
-				if call.Dispatch == nil || call.Dispatch.Name != evt.Name {
-					return fmt.Errorf("tool receipt does not match journaled intent")
-				}
-				call = call.Dispatch
+			call := round.Calls[i].dispatchFor(evt.Name)
+			if call == nil {
+				return fmt.Errorf("tool receipt does not match journaled intent")
 			}
 			call.State, call.Error, call.Result = "completed", "", nil
 			if evt.Error != nil {

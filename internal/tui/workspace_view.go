@@ -41,8 +41,7 @@ func fitWorkspace(dir string, width int) string {
 	return ansi.TruncateLeft(dir, ansi.StringWidth(dir)-width+1, "…")
 }
 
-// Below the composer, put the checkout first and keep session identity on
-// the opposite edge. No synchronous Git calls on the rendering path.
+// Keep checkout and session identity in the footer without synchronous Git calls.
 func headerLine(width int, agent, dir, branch, sid string) string {
 	if width <= 0 {
 		return ""

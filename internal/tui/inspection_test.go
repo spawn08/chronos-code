@@ -240,7 +240,7 @@ func TestToolEditsVisibleAndResultsExpandable(t *testing.T) {
 		m.handleActivity(activityMsg{ctx: m.ctx, event: event})
 	}
 	got := ansi.Strip(m.renderTranscript())
-	for _, want := range []string{"2 tool calls", "- old line", "+ new line", "ctrl+o expand", "/inspect"} {
+	for _, want := range []string{"2 tool calls", "- old line", "+ new line"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("collapsed transcript missing %q: %s", want, got)
 		}

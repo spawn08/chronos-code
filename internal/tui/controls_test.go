@@ -133,7 +133,7 @@ func TestLiveTextCacheIntegrationInvalidatesAndSettles(t *testing.T) {
 	m.appendTurnText("first line\nsecond")
 	m.renderTurnItems()
 	m.appendTurnText(" line\nthird")
-	if got := m.renderTurnItems(); got != wrapText(m.activeTurnItems[0].content, 80) {
+	if got := m.renderTurnItems(); got != renderTurnThread(wrapText(m.activeTurnItems[0].content, 76), 80, "├") {
 		t.Fatal("integrated live renderer differs from wrapping")
 	}
 	if m.activeTurnItems[0].liveText.completed == "" {
@@ -143,7 +143,7 @@ func TestLiveTextCacheIntegrationInvalidatesAndSettles(t *testing.T) {
 		t.Fatal("snapshot retained live-only cache")
 	}
 	m.Update(tea.WindowSizeMsg{Width: 20, Height: 24})
-	if got := m.renderTurnItems(); got != wrapText(m.activeTurnItems[0].content, 20) {
+	if got := m.renderTurnItems(); got != renderTurnThread(wrapText(m.activeTurnItems[0].content, 16), 20, "├") {
 		t.Fatal("resize retained old wrapping")
 	}
 	m.finalizeTurn(nil)
@@ -175,7 +175,7 @@ func TestLiveTextFallbackKeepsPlainWrapping(t *testing.T) {
 	m.sending = true
 	for _, text := range []string{"single line words with no newline", "\x1b[31mred words\nnext line\x1b[0m"} {
 		item := turnItem{kind: turnItemText, content: text}
-		if got := m.renderOneItem(&item); got != wrapText(text, 20) || item.liveText.valid {
+		if got := m.renderOneItem(&item); transcriptMetadata.Replace(got) != wrapText(text, 16) || item.liveText.valid {
 			t.Fatal("fallback changed wrapping or retained an incremental cache")
 		}
 	}

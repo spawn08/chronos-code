@@ -51,10 +51,10 @@ Out of the box, every agent uses Anthropic models: `claude-sonnet-4-6`, with `cl
 
 `chronos-code models` lists the models available to you. `chronos-code models openai` lists them for one provider.
 
-**Change a specialist's model, or make it permanent.** Each agent has its own `model:` block. Run `chronos-code init`, open `.chronos-code/agents/<agent>.yaml`, and edit it:
+**Make the primary model permanent.** Run `chronos-code init`, then edit the `model:` block in `.chronos-code/agents/chronos-code.yaml`. Custom named agents can also declare a `model:` block:
 
 ```yaml
-# .chronos-code/agents/coder.yaml
+# .chronos-code/agents/chronos-code.yaml
 model:
   provider: openai     # anthropic, openai, azure, gemini, mistral, groq, deepseek,
   model: gpt-4o        # openrouter, together, fireworks, perplexity, ollama, ...
@@ -118,7 +118,7 @@ Keep keys out of committed files. In order of preference:
 
 ## Workflow decisions
 
-`router.agent_led` defaults to `true`. The active agent decides when to plan and when to call a specialist. Set it to `false` to restore advisory routing hints and follow-up prompts triggered by final-answer wording. This is independent of `/plan on`, approvals and automatic reasoning effort.
+`router.agent_led` defaults to `true`. The active agent decides when to plan and when to spawn a dynamic worker. Named agents in user and project configuration are still available. Set it to `false` to restore advisory routing hints and follow-up prompts triggered by final-answer wording. This is independent of `/plan on`, approvals and automatic reasoning effort.
 
 ## Thinking
 
@@ -156,14 +156,14 @@ Keep related work in one session and check `/usage`. Compare **uncached input an
 
 ## Long conversations
 
-Chronos Code summarizes older parts of a conversation automatically when it gets close to the model's limit:
+The default context ceiling is 400,000 tokens. Models with smaller known windows keep their lower limits. Chronos Code compacts history early and reserves room for output and tool schemas:
 
 ```yaml
 defaults:
   context:
-    max_tokens: 128000          # upper bound on how much context is used
-    summarize_threshold: 0.8    # summarize when 80% full
-    preserve_recent_turns: 6    # always keep the latest turns word for word
+    max_tokens: 400000
+    summarize_threshold: 0.45
+    preserve_recent_turns: 6
 ```
 
 Run `/compact` to summarize on demand.
@@ -222,6 +222,12 @@ Set `models_catalog.auto_refresh: false` (or `CHRONOS_CODE_DISABLE_MODELS_FETCH=
 
 ## Sessions and memory
 
+Per-call usage is file-backed by default for a plain local SQLite path. No configuration is needed. Cost and token records go into `<sessions-db>.usage-v1` beside the database; transcripts, checkpoints, and historical database usage stay in SQLite. Resume and session export read both ledgers.
+
+The default `session.usage_backend: auto` uses the database for custom SQLite URI, in-memory, or PostgreSQL storage. Set it to `database` to write new usage to the database without hiding file history, or to `files` to require a file ledger and reject unsupported storage configurations.
+
+Back up the sidecar together with the database while the harness is stopped. Close all processes using a session before deleting it; database and file deletion are not a single transaction. Other SQLite writes can still encounter contention.
+
 ```yaml
 session:
   recall_prior_summaries: false
@@ -240,7 +246,7 @@ See [Memory and sessions](./memory-and-sessions) for where notes and conversatio
 
 ## Web search
 
-Off by default. [Connect Brave Search](./web-search) with `web_search.provider: brave` and `BRAVE_SEARCH_API_KEY`. Keep the key out of YAML.
+Off by default. [Choose a web search provider](./web-search) with `web_search.provider`: Brave, OpenAI, Azure OpenAI, or Anthropic. For native search, `web_search.model` can override the matching model or deployment.
 
 ## Hooks
 

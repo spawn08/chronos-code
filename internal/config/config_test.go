@@ -40,15 +40,8 @@ func TestEmbeddedDefaultsStartWithChronosCodePrimary(t *testing.T) {
 	if cfg.Agents[0].System == "" {
 		t.Fatal("chronos-code system prompt was not injected")
 	}
-	foundCoder := false
-	for _, configured := range cfg.Agents {
-		if configured.ID == "coder" {
-			foundCoder = true
-			break
-		}
-	}
-	if !foundCoder {
-		t.Fatal("embedded defaults dropped the coder specialist")
+	if len(cfg.Agents) != 1 {
+		t.Fatalf("default agents = %#v, want only chronos-code", cfg.Agents)
 	}
 }
 
@@ -573,6 +566,7 @@ func TestLoadDiscoversUserAndProjectAgentDirectories(t *testing.T) {
 	home := t.TempDir()
 	repo := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Chdir(repo)
 
 	userAgents := filepath.Join(home, ConfigDirName, "agents")
@@ -602,7 +596,7 @@ func TestLoadDiscoversUserAndProjectAgentDirectories(t *testing.T) {
 	for _, configured := range cfg.Agents {
 		byID[strings.ToLower(configured.ID)] = configured
 	}
-	for _, id := range []string{"coder", "user-worker", "project-worker", "shared"} {
+	for _, id := range []string{"chronos-code", "user-worker", "project-worker", "shared"} {
 		if _, ok := byID[id]; !ok {
 			t.Errorf("resolved agents missing %q: %v", id, byID)
 		}
@@ -725,12 +719,16 @@ func TestLoadDropsUnknownSubAgentsWithWarning(t *testing.T) {
 			home := t.TempDir()
 			repo := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			t.Chdir(repo)
 			dir := filepath.Join(repo, ConfigDirName, "agents")
 			if tt.scope == "user" {
 				dir = filepath.Join(home, ConfigDirName, "agents")
 			}
 			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "coder.yaml"), []byte("id: coder\nname: Custom coder\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			file := filepath.Join(dir, "chronos-code.yaml")

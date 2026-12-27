@@ -25,6 +25,10 @@ type liveTextCache struct {
 // wrap matches wrapText on the existing bounded item tail, then applies the
 // render retention limits. It never retains a view onto a streaming builder.
 func (c *liveTextCache) wrap(text string, width int) string {
+	return c.wrapWith(text, width, wrapText)
+}
+
+func (c *liveTextCache) wrapWith(text string, width int, wrap func(string, int) string) string {
 	text = boundedTextTail(text, maxItemRenderBytes, maxViewportLines)
 	if c.valid && c.width == width && c.source == text {
 		return c.rendered
@@ -48,7 +52,7 @@ func (c *liveTextCache) wrap(text string, width int) string {
 	} else if plain {
 		end := strings.LastIndexByte(text, '\n') + 1
 		if end > c.completedBytes {
-			segment := wrapText(text[c.completedBytes:end], width)
+			segment := wrap(text[c.completedBytes:end], width)
 			lines := c.completedLines + strings.Count(segment, "\n")
 			if len(c.completed)+len(segment) <= liveTextRenderBytes && lines < maxViewportLines {
 				c.completed += segment
@@ -58,9 +62,9 @@ func (c *liveTextCache) wrap(text string, width int) string {
 				c.completedBytes, c.completedLines, c.completed = 0, 0, ""
 			}
 		}
-		rendered = c.completed + wrapText(text[c.completedBytes:], width)
+		rendered = c.completed + wrap(text[c.completedBytes:], width)
 	} else {
-		rendered = wrapText(text, width)
+		rendered = wrap(text, width)
 	}
 
 	c.source = strings.Clone(text)

@@ -16,7 +16,9 @@ import (
 // environment so selection tests do not depend on the developer's machine.
 func isolateProviderEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for _, name := range []string{
 		"CHRONOS_CODE_PROVIDER", "CHRONOS_CODE_MODEL",
 		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",

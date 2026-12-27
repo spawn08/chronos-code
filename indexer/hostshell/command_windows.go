@@ -25,7 +25,7 @@ type shell struct {
 var native = sync.OnceValue(func() shell {
 	for _, name := range []string{"pwsh", "powershell"} {
 		path, err := exec.LookPath(name + ".exe")
-		if err == nil && filepath.IsAbs(path) && strings.EqualFold(filepath.Base(path), name+".exe") {
+		if err == nil && filepath.IsAbs(path) && strings.EqualFold(filepath.Base(path), name+".exe") && directExecutable(path) {
 			return shell{name, path}
 		}
 	}
@@ -35,6 +35,23 @@ var native = sync.OnceValue(func() shell {
 	}
 	return shell{"cmd", filepath.Join(dir, "cmd.exe")}
 })
+
+// App execution aliases can launch the real interpreter outside the job.
+// Reject those aliases but keep ordinary executable links eligible.
+func directExecutable(path string) bool {
+	const appExecLink = 0x8000001b // IO_REPARSE_TAG_APPEXECLINK
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	var info windows.Win32finddata
+	find, err := windows.FindFirstFile(name, &info)
+	if err != nil {
+		return false
+	}
+	_ = windows.FindClose(find)
+	return info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 || info.Reserved0 != appExecLink
+}
 
 // Name returns the command language used by the workspace shell.
 func Name() string { return native().name }

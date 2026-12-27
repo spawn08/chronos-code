@@ -37,8 +37,8 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 	if _, err := o.MemoryStore().Add(memory.CategoryProject, "unrelated nebula note"); err != nil {
 		t.Fatal(err)
 	}
-	if sessions, err := o.sessionMgr.List(ctx, "coder", 10, 0); err != nil || len(sessions) != 0 {
-		t.Fatalf("unused coder sessions: %v, %v", sessions, err)
+	if len(cfg.Agents) != 1 || cfg.Agents[0].ID != "chronos-code" {
+		t.Fatalf("expected only the primary agent: %v", cfg.Agents)
 	}
 	provider := &skillContextTestProvider{}
 	ctx = agent.WithModelProvider(ctx, provider)
@@ -47,6 +47,9 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 	}
 	req := provider.request(0)
 	system := strings.Join(systemContents(req), "\n")
+	if strings.Count(system, "Own the task until it is done or genuinely blocked") != 1 || strings.Count(system, "Follow the pinned intent/evidence and code-navigation policy") != 1 {
+		t.Fatal("expected the primary agent's delivery and context policy exactly once")
+	}
 	for _, part := range []string{"<environment>", "cwd: " + contextPath(root), runtime.GOOS + "/" + runtime.GOARCH, "shell: " + hostshell.Name(), hostshell.Guidance(), "date: ", "git repository: ", "</environment>"} {
 		if strings.Count(system, part) != 1 {
 			t.Errorf("missing or repeated first-request context %q", part)
@@ -64,16 +67,20 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 		names = append(names, def.Function.Name)
 	}
 	t.Logf("%d schemas, %d JSON bytes: %v", len(names), len(schemas), names)
-	for _, name := range []string{"file_list", "list_artifacts", "kill_shell", "message_tool", "read_history", "read_artifact", "await_tool", "cancel_tool"} {
-		if slices.Contains(names, name) {
-			t.Fatalf("%s not deferred", name)
-		}
+	if want := []string{"file_read", "file_edit", "file_write", "shell", "discover_tools", "call_tool"}; !slices.Equal(names, want) {
+		t.Fatalf("default model tools = %v, want %v", names, want)
+	}
+	if len(schemas) > 4400 {
+		t.Fatalf("unexpected default schema footprint: %d JSON bytes", len(schemas))
+	}
+	for _, name := range []string{
+		"skill", "codebase_search", "file_list",
+		"ask_user_question", "exit_plan_mode", "manage_context",
+		"list_artifacts", "list_shells", "spawn_subagent", "kill_shell", "message_tool", "read_history", "read_artifact", "await_tool", "cancel_tool",
+	} {
 		if _, err := o.ActiveAgent().Tools.Execute(ctx, "discover_tools", map[string]any{"name": name}); err != nil {
 			t.Fatalf("discover %s: %v", name, err)
 		}
-	}
-	if len(names) > 8 || len(schemas) > 6000 || len(names) == 0 {
-		t.Fatalf("unexpected default schema footprint")
 	}
 	// Projection changes only the model-facing copy. Plan mode and a return
 	// to normal confirmation must immediately restore the regular tools.
@@ -100,7 +107,7 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 		t.Fatalf("wrong unattended dialect: %s", projectedShell.Description)
 	}
 	params, _ := json.Marshal(projectedShell.Parameters)
-	for _, key := range []string{"working_dir", "description", "block_until_ms"} {
+	for _, key := range []string{"working_dir", "description", "run_in_background", "block_until_ms"} {
 		if !strings.Contains(string(params), key) {
 			t.Errorf("unattended shell lost %s", key)
 		}
@@ -117,20 +124,14 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 	if got := project(); !slices.Equal(got, names) {
 		t.Fatalf("restored tools: %v", got)
 	}
-	if err := o.SwitchAgent("coder"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := o.Execute(ctx, ExecutionRequest{Message: "Explain this repository."}); err != nil {
-		t.Fatal(err)
-	}
-	if sessions, err := o.sessionMgr.List(ctx, "coder", 10, 0); err != nil || len(sessions) != 1 || sessions[0].ID != o.CurrentSessionID() {
-		t.Fatalf("first coder session: %v, %v", sessions, err)
+	if err := o.SwitchAgent("coder"); err == nil {
+		t.Fatal("bundled coder should not be registered")
 	}
 }
 
 func TestProjectedShellReceipts(t *testing.T) {
 	const receipt = `{"status":"exited","output":"one\ntwo","exit_code":0,"shell_id":"sh-1","log_path":"logs/test.log","artifact_id":"shell:sh-1","artifact_refs":{"artifact_id":"shell:sh-1"},"elapsed_ms":80}`
-	if got := compactShellResult(receipt); got != "Exit 0\none\ntwo" {
+	if got := compactShellResult(receipt); got != "Exit 0 (artifact: shell:sh-1)\none\ntwo" {
 		t.Fatal(got)
 	}
 	for _, change := range [][2]string{{"exited", "running"}, {`"exit_code":0`, `"exit_code":7`}, {`"output":`, `"truncated":true,"output":`}, {`"status":`, `"warning":"stale","status":`}, {"shell:sh-1", "shell:sh-2"}, {`"elapsed_ms":80`, `"elapsed_ms":80}garbage`}} {

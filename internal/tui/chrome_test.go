@@ -23,7 +23,7 @@ func TestUsageRailKeepsMeasurementsWhole(t *testing.T) {
 			t.Fatalf("missing compact measurement at %d: %q", width, rail)
 		}
 	}
-	if rail := ansi.Strip(usageRail(window, cost, 80)); !strings.Contains(rail, "▰▰▰▰▰▰▱▱") || !strings.Contains(rail, "96.0k/128.0k") {
+	if rail := ansi.Strip(usageRail(window, cost, 80)); !strings.Contains(rail, "[######--]") || !strings.Contains(rail, "96.0k/128.0k") {
 		t.Fatalf("missing detailed usage: %q", rail)
 	}
 	if rail := ansi.Strip(usageRail(contextWindow{used: 5000}, "unpriced", 80)); rail != "ctx 5.0k  session unpriced" {
@@ -31,47 +31,43 @@ func TestUsageRailKeepsMeasurementsWhole(t *testing.T) {
 	}
 }
 
-func TestFooterUsesStreamedWindowAndKeepsItAfterCompletion(t *testing.T) {
+func TestFooterDoesNotTreatStreamSummaryAsRequestContext(t *testing.T) {
 	m := newTestAppModel(t)
 	m.followOutput = true
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.sending = true
-	m.lastKnownUsage = model.Usage{PromptTokens: 1000, CacheReadTokens: 62000, CacheCreationTokens: 1000}
-	m.lastUsage = model.Usage{CompletionTokens: 4}
-	if bar := ansi.Strip(m.renderStatusBar()); !strings.Contains(bar, "64.0k/128.0k (50%)") {
-		t.Fatalf("cache missing or window replaced by partial output: %s", bar)
-	}
-	m.handleStreamDelta(streamDeltaMsg{ctx: m.ctx, resp: &model.ChatResponse{Usage: model.Usage{ContextTokens: 96000}}})
-	if bar := ansi.Strip(m.renderStatusBar()); !strings.Contains(bar, "96.0k/128.0k (75%)") {
-		t.Fatalf("live context missing: %s", bar)
+	m.handleStreamDelta(streamDeltaMsg{ctx: m.ctx, resp: &model.ChatResponse{Usage: model.Usage{PromptTokens: 96000, ContextTokens: 96004, CompletionTokens: 4}}})
+	if bar := ansi.Strip(m.renderStatusBar()); strings.Contains(bar, "ctx ") {
+		t.Fatalf("invented context from streamed summary: %s", bar)
 	}
 	m.finalizeTurn(nil)
-	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
-	if bar := ansi.Strip(m.renderStatusBar()); !strings.Contains(bar, "ctx 75%") || !strings.Contains(bar, "gpt-4o-mini") {
-		t.Fatalf("compact footer lost model or context: %s", bar)
+	m.resetDisplayedSession()
+	if m.currentWindow() != (contextWindow{}) || m.lastKnownUsage != (model.Usage{}) {
+		t.Fatal("stream summary leaked into reset session")
 	}
 }
 
-func TestComposerHintsFollowTurnWithoutExtraRows(t *testing.T) {
+func TestComposerHintsFollowTurnInFooter(t *testing.T) {
 	m := newTestAppModel(t)
 	m.input.Focus()
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	check := func(hint string) {
 		t.Helper()
 		box := ansi.Strip(m.bottomView)
-		if !strings.Contains(box, hint) || lipgloss.Height(box) != 3 || lipgloss.Width(box) != m.width {
-			t.Fatalf("expected %q in full-width three-row composer:\n%s", hint, box)
+		footer := ansi.Strip(m.renderStatusBar())
+		if !strings.Contains(footer, hint) || strings.Contains(box, hint) || lipgloss.Height(box) != 3 || lipgloss.Width(box) != m.width {
+			t.Fatalf("expected %q in footer below the framed composer:\n%s\n%s", hint, box, footer)
 		}
 	}
 	check("ctrl+/ commands")
 	m.input.SetValue("explain this package")
 	m.resizeViewport()
-	check("shift+enter newline")
+	check("enter send")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	check("enter steer")
 	m.appendTurnText("done")
 	m.finalizeTurn(nil)
-	check("ctrl+y copy")
+	check("drag to copy")
 }
 
 func TestUserTurnReflowsAndWorkspaceKeepsProjectName(t *testing.T) {
@@ -81,7 +77,7 @@ func TestUserTurnReflowsAndWorkspaceKeepsProjectName(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	const prompt = "Show me where this package is used."
 	m.appendUserTurn(prompt)
-	if got := ansi.Strip(m.renderTranscript()); got != " ❯ "+prompt {
+	if got := strings.TrimRight(ansi.Strip(m.viewport.GetContent()), " "); got != " ❯ "+prompt {
 		t.Fatalf("short turn not compact: %q", got)
 	}
 	for width := 20; width <= 100; width++ {
@@ -94,7 +90,7 @@ func TestUserTurnReflowsAndWorkspaceKeepsProjectName(t *testing.T) {
 			t.Fatalf("overflow at %d:\n%s", width, ansi.Strip(view))
 		}
 	}
-	if got := ansi.Strip(m.renderTranscript()); got != " ❯ "+prompt || !strings.Contains(m.copyTranscriptText(), prompt) {
+	if got := strings.TrimRight(ansi.Strip(m.viewport.GetContent()), " "); got != " ❯ "+prompt || !strings.Contains(m.copyTranscriptText(), prompt) {
 		t.Fatalf("reflow lost original text: %q", got)
 	}
 }
@@ -112,12 +108,40 @@ func TestCompactActivityStackPreservesActionableCalls(t *testing.T) {
 		{kind: turnItemText, content: "answer"},
 	}
 	got := ansi.Strip(m.renderItemList(items))
-	want := "model\n  ▸ 5 tool calls · ctrl+o expand · /inspect\nedit · writing\nshell · failed\nwrite · not run\ngrep · done\n\nanswer"
+	want := " ├  model\n ├  5 tool calls\n ├  edit · writing\n ├  shell · failed\n ├  write · not run\n │\n ├  answer"
 	if got != want {
 		t.Fatalf("unexpected activity stack:\n%s", got)
 	}
 	if got := SummarizeArgs(strings.Repeat("界", 40)); !utf8.ValidString(got) || !strings.HasSuffix(got, "...") {
 		t.Fatalf("broken unicode in tool summary: %q", got)
+	}
+}
+
+func TestScreenSeparatesWorkspaceConversationAndControls(t *testing.T) {
+	m := newTestAppModel(t)
+	m.workDir = "/work/layout-demo"
+	m.operational.PermissionMode = "allow"
+	m.followOutput = true
+	m.input.Focus()
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 18})
+	m.appendUserTurn("Explain the layout")
+	m.sending = true
+	m.workLabel = "waiting for model"
+	m.resizeViewport()
+	m.refreshViewportNow()
+
+	view := ansi.Strip(m.View().Content)
+	rows := strings.Split(view, "\n")
+	if len(rows) != 18 || !strings.Contains(rows[16], "layout-demo") || !strings.Contains(rows[15], "permissions allow") {
+		t.Fatalf("workspace missing or screen height changed:\n%s", view)
+	}
+	composer := len(rows) - 6
+	if !strings.Contains(strings.Join(rows[:composer-1], "\n"), "Explain the layout") ||
+		!strings.Contains(rows[composer-1], "waiting for model") ||
+		rows[composer] != strings.Repeat("─", 80) || rows[composer+2] != rows[composer] ||
+		!strings.Contains(rows[len(rows)-1], "ctrl+c stop") ||
+		strings.Count(view, "waiting for model") != 1 || strings.Contains(view, "thinking...") {
+		t.Fatalf("conversation or controls in the wrong region:\n%s", view)
 	}
 }
 
@@ -139,7 +163,7 @@ func TestSystemBlocksReflowWithoutChangingCopy(t *testing.T) {
 	const notice = "Resume: chronos-code --resume sess_0123456789abcdef"
 	m.appendSystem(notice)
 	m.Update(tea.WindowSizeMsg{Width: 32, Height: 12})
-	if got := ansi.Strip(m.renderTranscript()); lipgloss.Width(got) > 32 || !strings.Contains(got, "sess_0123456789abcdef") {
+	if got := ansi.Strip(m.viewport.GetContent()); lipgloss.Width(got) > 32 || !strings.Contains(got, "sess_0123456789abcdef") {
 		t.Fatalf("resume command clipped on resize: %q", got)
 	}
 	if got := m.copyTranscriptText(); !strings.Contains(got, notice) {

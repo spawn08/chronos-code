@@ -158,8 +158,8 @@ func TestShellOutputBufferIsBounded(t *testing.T) {
 	}
 	o.Write([]byte("END\n"))
 	text, total, _ := o.since(0)
-	if len(o.buf) > shellBufferLimit || !strings.HasSuffix(text, "END\n") || total != o.base+len(o.buf) {
-		t.Fatalf("buffer len=%d base=%d total=%d", len(o.buf), o.base, total)
+	if len(o.buf) > shellBufferLimit || !strings.HasSuffix(text, "END\n") || total != (shellBufferLimit/len(chunk))*3*len(chunk)+4 || len(text) != shellBufferLimit {
+		t.Fatalf("buffer len=%d returned=%d total=%d", len(o.buf), len(text), total)
 	}
 	if tail, _, _ := o.since(total - 4); tail != "END\n" {
 		t.Fatalf("since(total-4) = %q", tail)

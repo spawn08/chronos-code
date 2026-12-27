@@ -21,6 +21,20 @@ func TestAzureProviderAcrossAllRoles(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
 	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+
+	// Specialists are opt-in. Declare the roles whose inheritance we exercise.
+	project := filepath.Join(root, config.ConfigDirName)
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "config.yaml"), []byte(`agents:
+  - {id: coder, name: Coder}
+  - {id: planner, name: Planner}
+  - {id: reviewer, name: Reviewer}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("ANTHROPIC_API_KEY", "also-available")
 	t.Setenv("AZURE_OPENAI_API_KEY", "azure-fixture")
 	var hits atomic.Int32
@@ -80,8 +94,10 @@ func TestAzureProviderAcrossAllRoles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if len(o.ListAgents()) < 3 {
-				t.Fatal("missing specialist roles")
+			for _, role := range []string{"chronos-code", "coder", "planner", "reviewer"} {
+				if _, ok := o.GetAgent(role); !ok {
+					t.Fatalf("missing agent %q", role)
+				}
 			}
 			before := hits.Load()
 			var expected int32

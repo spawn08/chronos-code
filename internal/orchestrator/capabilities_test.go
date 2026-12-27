@@ -115,11 +115,11 @@ func TestValidateRuntimeCapabilitiesWarnsForOptionalRequirement(t *testing.T) {
 }
 
 func TestNewRejectsUnavailableConfiguredToolDuringStartup(t *testing.T) {
-	root := t.TempDir()
+	root, _ := runtimeTestEnvironment(t)
 	indexOnStart := false
 	cfg := &config.Config{
 		FileConfig: agent.FileConfig{
-			Defaults: &agent.AgentConfig{Storage: agent.StorageConfig{Backend: "sqlite", DSN: root + "/sessions.db"}},
+			Defaults: &agent.AgentConfig{Storage: agent.StorageConfig{Backend: "sqlite", DSN: ":memory:"}},
 			Agents: []agent.AgentConfig{{
 				ID:    "coder",
 				Model: agent.ModelConfig{Provider: "openai", Model: "gpt-4o-mini", APIKey: "test-key"},
@@ -141,7 +141,7 @@ func TestNewRejectsUnavailableConfiguredToolDuringStartup(t *testing.T) {
 }
 
 func TestEmbeddedDefaultsPassRuntimeCapabilityValidation(t *testing.T) {
-	root := t.TempDir()
+	root, _ := runtimeTestEnvironment(t)
 	t.Setenv("HOME", root)
 	t.Setenv("ANTHROPIC_API_KEY", "test-key")
 	t.Chdir(root)
@@ -153,7 +153,6 @@ func TestEmbeddedDefaultsPassRuntimeCapabilityValidation(t *testing.T) {
 	cfg.Workspace.Root = root
 	cfg.Workspace.IndexOnStart = &indexOnStart
 	cfg.Learning.Enabled = false
-	cfg.Defaults.Storage = agent.StorageConfig{Backend: "sqlite", DSN: root + "/sessions.db"}
 
 	orch, err := New(context.Background(), cfg, "")
 	if err != nil {

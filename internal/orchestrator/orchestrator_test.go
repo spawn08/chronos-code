@@ -860,7 +860,7 @@ func TestFormatRoutingHintStaysAdvisory(t *testing.T) {
 		t.Fatalf("same-agent hint = %q, want none", same)
 	}
 	shadow := &router.PPDDecision{Action: router.PPDActionShadow, Specialist: "planner"}
-	if got := formatRoutingHint("chronos-code", "code", "chronos-code", false, shadow); !strings.Contains(got, "PPD hint:") || !strings.Contains(got, "spawn_subagent planner") || strings.Contains(got, "Path:") || strings.Contains(got, "PPD requested") {
+	if got := formatRoutingHint("chronos-code", "code", "chronos-code", false, shadow); !strings.Contains(got, "PPD hint:") || !strings.Contains(got, "optionally delegate to a dynamic subagent") || strings.Contains(got, "Path:") || strings.Contains(got, "PPD requested") {
 		t.Fatalf("shadow hint = %q", got)
 	}
 	explicit := &router.PPDDecision{Action: router.PPDActionShadow, Reason: "explicit_ppd", Specialist: "planner"}
@@ -930,7 +930,7 @@ func TestNewHonorsProcessModelSelectionAcrossRequests(t *testing.T) {
 	cfg.Workspace.Root = root
 	cfg.Workspace.IndexOnStart = &indexOnStart
 	cfg.Learning.Enabled = false
-	cfg.Defaults.Storage = agent.StorageConfig{Backend: "sqlite", DSN: filepath.Join(root, "sessions.db")}
+	cfg.SessionsDBOverride = filepath.Join(root, "sessions.db")
 	if err := cfg.OverridePrimaryModel("openai", "gpt-4o", "flag:--provider", "flag:--model"); err != nil {
 		t.Fatal(err)
 	}

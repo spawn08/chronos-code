@@ -11,6 +11,7 @@ import (
 // fakeProvider is a test double for model.Provider that returns a canned
 // chat response without calling any real model API.
 type fakeProvider struct {
+	stop    model.StopReason
 	content string
 	err     error
 	calls   int
@@ -21,7 +22,7 @@ func (f *fakeProvider) Chat(ctx context.Context, req *model.ChatRequest) (*model
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &model.ChatResponse{Content: f.content}, nil
+	return &model.ChatResponse{Content: f.content, StopReason: f.stop}, nil
 }
 
 func (f *fakeProvider) StreamChat(ctx context.Context, req *model.ChatRequest) (<-chan *model.ChatResponse, error) {
@@ -116,6 +117,14 @@ func TestDistiller_Suggest_ProviderError(t *testing.T) {
 
 	if _, err := d.Suggest(context.Background(), &Report{AgentID: "coder"}); err == nil {
 		t.Error("Suggest() error = nil, want an error when the provider fails")
+	}
+}
+
+func TestDistillerRejectsTruncatedButParseableYAML(t *testing.T) {
+	provider := &fakeProvider{content: agentSuggestionYAML, stop: model.StopReasonMaxTokens}
+	d := NewDistiller(provider, testConfig(t))
+	if suggestion, err := d.Suggest(context.Background(), &Report{AgentID: "coder"}); suggestion != nil || err == nil {
+		t.Fatalf("expected no suggestion and an error, got %v, %v", suggestion, err)
 	}
 }
 

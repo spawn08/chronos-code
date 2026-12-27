@@ -29,7 +29,7 @@ func TestWebSearchUnavailableWithoutProviderAndKey(t *testing.T) {
 	for _, tc := range []struct{ provider, key string }{{"", "test-key"}, {"brave", "  "}} {
 		t.Setenv("BRAVE_SEARCH_API_KEY", tc.key)
 		a := deferredFixture(t)
-		setupWebSearch(config.WebSearchConfig{Provider: tc.provider}, map[string]*agent.Agent{a.ID: a}, searchTransport(func(*http.Request) (*http.Response, error) {
+		setupWebSearch(&config.Config{WebSearch: config.WebSearchConfig{Provider: tc.provider}}, map[string]*agent.Agent{a.ID: a}, searchTransport(func(*http.Request) (*http.Response, error) {
 			t.Fatal("unexpected outbound request")
 			return nil, nil
 		}))
@@ -52,7 +52,7 @@ func TestWebSearchDeferredAuthorizationAndCitations(t *testing.T) {
 		permissionChecker: security.NewPermissionChecker(nil, t.TempDir()),
 	}
 	calls := 0
-	setupWebSearch(config.WebSearchConfig{Provider: "brave"}, o.agents, searchTransport(func(req *http.Request) (*http.Response, error) {
+	setupWebSearch(&config.Config{WebSearch: config.WebSearchConfig{Provider: "brave"}}, o.agents, searchTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if req.Method != "GET" || req.URL.Scheme != "https" || req.URL.Host != "api.search.brave.com" ||
 			req.URL.Path != "/res/v1/web/search" || req.URL.Query().Get("q") != query || req.URL.Query().Get("count") != "8" {
@@ -118,7 +118,7 @@ func TestWebSearchRejectsBadArgumentsAndSanitizesFailures(t *testing.T) {
 	const sensitive = "test-key private-query"
 	var resp *http.Response
 	calls := 0
-	setupWebSearch(config.WebSearchConfig{Provider: "brave"}, map[string]*agent.Agent{a.ID: a}, searchTransport(func(*http.Request) (*http.Response, error) {
+	setupWebSearch(&config.Config{WebSearch: config.WebSearchConfig{Provider: "brave"}}, map[string]*agent.Agent{a.ID: a}, searchTransport(func(*http.Request) (*http.Response, error) {
 		calls++
 		if resp == nil {
 			return nil, errors.New(sensitive)

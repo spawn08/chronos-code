@@ -213,7 +213,7 @@ func mergeLiveModelPickerItems(items []wizardItem, provider string, live []model
 var paletteCommands = []string{
 	"/agents", "/agent", "/model", "/think", "/login", "/logout", "/whoami",
 	"/context", "/usage", "/status", "/task", "/stream", "/session", "/resume", "/compact", "/rewind", "/plan", "/ppd", "/learn", "/sandbox", "/memory", "/budget", "/workspace", "/add-dir",
-	"/skills", "/mcp", "/subagent", "/copy", "/mouse", "/clear", "/perf", "/help", "/quit",
+	"/skills", "/mcp", "/subagent", "/copy", "/preview", "/mouse", "/clear", "/perf", "/help", "/quit",
 	"/session list", "/inspect", "/diff",
 }
 

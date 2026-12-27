@@ -85,6 +85,10 @@ func writeSessionResumeHint(w io.Writer, id string) error {
 }
 
 func (m *appModel) resetDisplayedSession() {
+	m.documentRequest++
+	m.document = nil
+	m.selection = transcriptSelection{}
+	m.viewportFrozen = false
 	m.blocks = nil
 	m.blockSources = nil
 	m.rawBlockBytes = 0
@@ -105,4 +109,8 @@ func (m *appModel) resetDisplayedSession() {
 	m.lastExecution = orchestrator.ExecutionSnapshot{}
 	m.hasLastTurn = false
 	m.lastTurnBlockIdx = -1
+	if m.ready {
+		m.viewport.SetWidth(m.transcriptWidth())
+		m.viewportViewValid = false
+	}
 }

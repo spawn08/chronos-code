@@ -102,7 +102,7 @@ type bundledAgentDefinition struct {
 	SubAgents []string `yaml:"sub_agents"`
 }
 
-func TestBundledRuntimeAgentInventoryAndTesterWiring(t *testing.T) {
+func TestBundledRuntimeOnlyLoadsPrimaryAgent(t *testing.T) {
 	data, err := ReadFile("config.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -113,58 +113,8 @@ func TestBundledRuntimeAgentInventoryAndTesterWiring(t *testing.T) {
 	if err := yaml.Unmarshal(data, &configDocument); err != nil {
 		t.Fatal(err)
 	}
-	byID := make(map[string]bundledAgentDefinition, len(configDocument.Agents))
-	for _, definition := range configDocument.Agents {
-		byID[definition.ID] = definition
-	}
-	expected := []string{"chronos-code", "coder", "planner", "reviewer", "debugger", "researcher", "architect", "explainer", "tester", "security-auditor"}
-	if len(byID) != len(expected) {
-		t.Fatalf("bundled agent count = %d, want %d: %#v", len(byID), len(expected), byID)
-	}
-	for _, id := range expected {
-		if _, ok := byID[id]; !ok {
-			t.Errorf("bundled agent %q is not loaded", id)
-		}
-	}
-	for _, parentID := range []string{"chronos-code", "coder"} {
-		if !containsString(byID[parentID].SubAgents, "tester") {
-			t.Errorf("%s subagents = %v, want tester", parentID, byID[parentID].SubAgents)
-		}
-	}
-
-	tester := byID["tester"]
-	testerData, err := ReadFile("agents/tester.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var testerPrompt bundledAgentDefinition
-	if err := yaml.Unmarshal(testerData, &testerPrompt); err != nil {
-		t.Fatal(err)
-	}
-	prompt := strings.ToLower(testerPrompt.SystemPrompt)
-	if testerPrompt.SystemPrompt == "" || !strings.Contains(prompt, "must not intentionally edit source") || !strings.Contains(prompt, "may create artifacts") || !strings.Contains(prompt, "not a hard read-only sandbox") || !strings.Contains(testerPrompt.SystemPrompt, "EVIDENCE:") {
-		t.Errorf("tester prompt does not state the verification and shell contract")
-	}
-	toolNames := make([]string, 0, len(tester.Tools))
-	for _, configuredTool := range tester.Tools {
-		toolNames = append(toolNames, configuredTool.Name)
-		if configuredTool.Name == "shell" && configuredTool.Permission != "require_approval" {
-			t.Errorf("bundled tester shell permission = %q, want require_approval", configuredTool.Permission)
-		}
-	}
-	if !containsString(toolNames, "shell") || containsString(toolNames, "file_write") {
-		t.Errorf("tester tools = %v, want shell and no file_write", toolNames)
-	}
-
-	testerYAMLTools := make([]string, 0, len(testerPrompt.Tools))
-	for _, configuredTool := range testerPrompt.Tools {
-		testerYAMLTools = append(testerYAMLTools, configuredTool.Name)
-		if configuredTool.Name == "shell" && configuredTool.Permission != "require_approval" {
-			t.Errorf("tester YAML shell permission = %q, want require_approval", configuredTool.Permission)
-		}
-	}
-	if !containsString(testerYAMLTools, "shell") || containsString(testerYAMLTools, "file_write") {
-		t.Errorf("tester YAML tools = %v, want shell and no file_write", testerYAMLTools)
+	if len(configDocument.Agents) != 1 || configDocument.Agents[0].ID != "chronos-code" || len(configDocument.Agents[0].SubAgents) != 0 {
+		t.Fatalf("expected a single primary agent without registered children: %#v", configDocument.Agents)
 	}
 }
 
@@ -240,13 +190,4 @@ func TestPromptsRouteSymbolLookupsToCodeIndex(t *testing.T) {
 			}
 		}
 	}
-}
-
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }

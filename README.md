@@ -27,7 +27,7 @@ backed by a multi-language code graph, persistent memory, and a security floor t
 
 ## Overview
 
-Chronos Code is an AI coding agent built on the [Chronos](https://github.com/spawn08/chronos) agentic framework. You talk to one primary agent, `chronos-code`. It spawns specialists (coder, reviewer, debugger, and others) when needed, or when you `@mention` one.
+Chronos Code is an AI coding agent built on the [Chronos](https://github.com/spawn08/chronos) agentic framework. You talk to one primary agent, `chronos-code`. It decides when to work directly and when to spawn a task-specific worker. You can still `@mention` agents you configure.
 
 Everything you'd normally tune in code lives in YAML: agents, skills, guardrails, security policy, model routing, and MCP servers. It works on first run with embedded defaults. `chronos-code init` exports those defaults into your project so you can edit them.
 
@@ -39,7 +39,7 @@ Everything you'd normally tune in code lives in YAML: agents, skills, guardrails
 |---|---|
 | **Native terminal** | Search the transcript with `Ctrl+F`, steer a running turn or use `!` for a local command. Windows uses PowerShell or `cmd`, without requiring `sh`. |
 | 🧩 **YAML-first** | Agents, skills, guardrails, security policy, routing, and MCP servers are declared in YAML, not Go. |
-| 🤝 **Primary agent + specialists** | `chronos-code` owns the conversation. Specialists run via `spawn_subagent` or `@agent_id`. |
+| 🤝 **Primary agent + dynamic workers** | `chronos-code` owns the conversation and delegates with `spawn_subagent` when useful. |
 | 🕸️ **Code graph** | Go via `go/parser`, plus 17 languages through a pure-Go tree-sitter runtime, with cross-repo federation. Included in every build. |
 | 🪜 **Tiered routing** | Graph tools (T0) first, then cheap models (T1), then frontier models (T2). Complexity paths cap tool-call counts. |
 | 🧠 **Sessions & notes** | Resumable SQLite sessions and explicit project-local YAML notes. Layered memory and prior-session summaries are opt-in. |
@@ -113,16 +113,13 @@ chronos-code init                                                # export editab
 chronos-code serve                                               # HTTP API on :8430
 ```
 
-In the TUI, mention a specialist to skip the router:
+In the TUI, `@agent_id` selects an agent you defined in user or project config. No named specialists are loaded by default. For a rolling plan, try:
 
 ```text
-@reviewer check my last commit
-@debugger why is TestAuth failing
-@security-auditor threat-model the HTTP handlers
 /ppd migrate the config loader to the new schema
 ```
 
-`/ppd <task>` (or mentioning "PPD" in a request) runs the task as a rolling plan: `planner` proposes the next few steps with a verification command each, the primary agent tracks them with `update_plan`, completes each only after its check passes, and re-plans until the request is verified. The checklist is saved with the session, so `/resume` picks it back up.
+`/ppd <task>` (or mentioning "PPD" in a request) runs the task as a rolling plan: the primary agent proposes or delegates the next few verifiable steps, tracks them with `update_plan`, completes each only after its check passes, and re-plans until the request is verified. The checklist is saved with the session, so `/resume` picks it back up.
 
 ## Architecture
 
@@ -138,7 +135,7 @@ Chronos (`github.com/spawn08/chronos`) is used as a **library**: agent SDK, harn
 
 1. **Surface.** The CLI starts a REPL, a one-shot `run`, or `serve`.
 2. **Orchestrator.** Loads config, agents, skills, security policy, routing, graph, session, and memory stores.
-3. **Router.** Classifies the message with YAML regexes (T0), optionally checked by a cheap model (T1). It picks a model tier and an implementation path (`low` / `medium` / `high`). `chronos-code` keeps the conversation unless you `@mention` a specialist.
+3. **Router.** Classifies the message with YAML regexes (T0), optionally checked by a cheap model (T1). It picks a model tier and an implementation path (`low` / `medium` / `high`). `chronos-code` keeps the conversation unless you explicitly select another configured agent.
 4. **Chronos agent loop.** Order of escalation: graph tools (T0), then ranged file reads (T1), then shell and writes (T2). Guardrails and the security policy wrap every tool call. If an MCP server fails, healthy servers and chat keep working.
 5. **Post-turn.** The session is persisted, explicit memory intents are written, and learning may emit a pending suggestion for review.
 
@@ -274,7 +271,7 @@ Restart after changing these. `memory.enabled: false` disables agent note storag
 | Code graph (Go + 17 tree-sitter languages), SQLite sessions, deterministic YAML memory | ✅ Default |
 | Verification | ✅ `report` by default · `enforce` opt-in |
 | Learning suggestions | 🔧 Opt-in, human review required (`auto_distill: false`) |
-| Web search | 🔧 Opt-in: `web_search.provider: brave` plus `BRAVE_SEARCH_API_KEY` |
+| Web search | 🔧 [Opt-in](docs/docs/web-search.md): Brave, OpenAI Responses, Azure OpenAI Responses, or Anthropic |
 | PostgreSQL storage | 🔧 Optional `postgres` build |
 | LSP tools | 🔧 Optional `lsp` build |
 | Delivery-strategy policy | 👀 `ppd.mode: shadow` (default) runs explicit `/ppd` requests as a rolling plan and only hints otherwise · `enabled` runs every qualifying request that way · `disabled` skips |
@@ -349,6 +346,7 @@ make test         # go test -race
 make lint
 make eval         # token-efficiency eval against benchmark/eval/baseline.json
 make size-check   # release binary size gate (56 MiB)
+make build-core   # separate chronos-code-core binary, without eval or LSP
 make fmt vet tidy
 ```
 

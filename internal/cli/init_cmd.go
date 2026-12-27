@@ -51,7 +51,7 @@ func runInit() error {
 	fmt.Printf("\nInitialized %s/ with:\n", dir)
 	fmt.Println("  config.yaml        — main config (model, storage, defaults)")
 	fmt.Println("  security.yaml      — security policy (path/shell restrictions)")
-	fmt.Println("  agents/            — Chronos Code primary plus specialist prompts")
+	fmt.Println("  agents/            — primary Chronos Code prompt")
 	fmt.Println("  skills/            — 11 default skills")
 	fmt.Println("  guardrails/        — guardrail presets")
 	fmt.Printf("\nRun 'chronos-code' to start the REPL.\n")
@@ -64,6 +64,10 @@ func writeEmbeddedDefaults(dir string) error {
 	return fs.WalkDir(defaults.FS, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		// Optional specialist templates must not become active simply by running init.
+		if !d.IsDir() && filepath.Dir(path) == "agents" && path != "agents/chronos-code.yaml" {
+			return nil
 		}
 		target := filepath.Join(dir, path)
 		if d.IsDir() {

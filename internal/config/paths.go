@@ -98,7 +98,7 @@ func (c *Config) ResolveProjectPaths(root string) (ProjectPaths, error) {
 }
 
 func (c *Config) explicitDBPath(field, value, legacyName string) bool {
-	return value != "" && !(c.sources[field] == "embedded" && value == filepath.Join(ConfigDirName, legacyName))
+	return value != "" && !(c.sources[field] == "embedded" && filepath.Clean(value) == filepath.Join(ConfigDirName, legacyName))
 }
 
 func resolveRootPath(root, path string) (string, error) {

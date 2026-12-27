@@ -2,8 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"github.com/spawn08/chronos-code/internal/security"
 	"go/parser"
 	"go/token"
 	"os"
@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/spawn08/chronos-code/internal/security"
 	"github.com/spawn08/chronos/engine/hooks"
 	"github.com/spawn08/chronos/engine/tool"
 	"github.com/spawn08/chronos/engine/tool/builtins"
@@ -37,7 +38,8 @@ func (o *Orchestrator) installFreshEdits(a *agent.Agent, root string) {
 		original := read.Handler
 		read.Handler = func(ctx context.Context, args map[string]any) (any, error) {
 			path, _ := args["path"].(string)
-			before := readFileState(builtins.WorkspaceRoot(ctx, root), path)
+			beforePath, pathErr := existingEditPath(ctx, root, path)
+			before := readFileState(root, beforePath)
 			out, err := original(ctx, args)
 			values, ok := out.(map[string]any)
 			if err != nil || !ok || truthy(values["outline"]) || truthy(values["document"]) {
@@ -45,14 +47,14 @@ func (o *Orchestrator) installFreshEdits(a *agent.Agent, root string) {
 			}
 			resolved, _ := values["path"].(string)
 			after := readFileState(builtins.WorkspaceRoot(ctx, root), resolved)
-			if before != after {
+			if pathErr != nil || !before.exists || before != after {
 				return nil, fmt.Errorf("file changed while reading; read current source again")
 			}
 			state.mu.Lock()
 			if len(state.reads) >= 512 {
 				state.reads = map[string]string{}
 			}
-			state.reads[editReadKey(ctx, resolved)] = after.hash
+			state.reads[editReadKey(ctx, beforePath)] = after.hash
 			state.mu.Unlock()
 			values["content_hash"] = after.hash
 			return values, nil
@@ -69,33 +71,54 @@ func (o *Orchestrator) installFreshEdits(a *agent.Agent, root string) {
 	original := write.Handler
 	write.Handler = func(ctx context.Context, args map[string]any) (any, error) {
 		path, _ := args["path"].(string)
-		resolved := path
-		if !filepath.IsAbs(resolved) {
-			resolved = filepath.Join(builtins.WorkspaceRoot(ctx, root), resolved)
+		expected, _ := args["expected_hash"].(string)
+		if path == "" {
+			return nil, fmt.Errorf("file_write: path is required")
 		}
-		resolved = filepath.Clean(resolved)
-		current := readFileState(builtins.WorkspaceRoot(ctx, root), resolved)
-		if current.exists {
-			expected, _ := args["expected_hash"].(string)
+		resolved, err := existingEditPath(ctx, root, path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("file_write: %w", err)
+		}
+		if err == nil {
+			data, readErr := os.ReadFile(resolved)
+			if readErr != nil {
+				return nil, fmt.Errorf("file_write: read current file: %w", readErr)
+			}
 			if expected == "" {
 				state.mu.Lock()
 				expected = state.reads[editReadKey(ctx, resolved)]
 				state.mu.Unlock()
 			}
-			if expected == "" || expected != current.hash {
-				return nil, fmt.Errorf("file_write: read the current source before editing %s (missing or stale content_hash)", path)
+			if err := checkEditHash("file_write", path, expected, data); err != nil {
+				return nil, err
 			}
+			if builtins.IsFileEdit(args) {
+				old, _ := args["old_content"].(string)
+				next, ok := args["new_content"].(string)
+				if ok {
+					old, next, err = contextualEdit("file_write", string(data), old, next, truthy(args["replace_all"]))
+					if err != nil {
+						return nil, err
+					}
+					args = cloneEditArgs(args, old, next)
+				}
+			}
+		} else if expected != "" {
+			return nil, fmt.Errorf("file_write: stale content_hash for %s (file no longer exists); inspect current source before retrying", path)
 		}
 		out, err := original(ctx, args)
 		if err != nil {
 			return out, err
 		}
-		after := readFileState(builtins.WorkspaceRoot(ctx, root), resolved)
-		state.mu.Lock()
-		state.reads[editReadKey(ctx, resolved)] = after.hash
-		state.mu.Unlock()
 		values, ok := out.(map[string]any)
 		if ok {
+			if written, ok := values["path"].(string); ok {
+				resolved = written
+			}
+			after := readFileState(builtins.WorkspaceRoot(ctx, root), resolved)
+			state.mu.Lock()
+			state.reads[editReadKey(ctx, resolved)] = after.hash
+			state.mu.Unlock()
 			values["content_hash"] = after.hash
 			if o.cfg.Tools.PostEditDiagnostics {
 				if filepath.Ext(path) == ".go" {
@@ -118,11 +141,10 @@ func (o *Orchestrator) installFreshEdits(a *agent.Agent, root string) {
 	}
 	// Multiple exact replacements are validated in memory, then committed once
 	// through file_write's authorization, checkpoint and evidence path.
-	a.Tools.Register(&tool.Definition{Name: "file_edit", Permission: write.Permission, Effects: write.Effects, Description: "Atomically apply several unique exact replacements to one file. Read source first and supply expected_hash=content_hash. Every replacement must match once; no partial edits are committed.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "expected_hash": map[string]any{"type": "string"}, "edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"old_content": map[string]any{"type": "string"}, "new_content": map[string]any{"type": "string"}}, "required": []string{"old_content", "new_content"}}}}, "required": []string{"path", "expected_hash", "edits"}}, Handler: func(ctx context.Context, args map[string]any) (any, error) {
+	a.Tools.Register(&tool.Definition{Name: "file_edit", Permission: write.Permission, Effects: write.Effects, Description: "Apply 1–50 contextual replacements to one existing file. Read the relevant range and supply its content_hash as expected_hash. Use short, unique old_content anchors; uniform LF/CRLF differences are handled automatically. All replacements are validated before writing.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "expected_hash": map[string]any{"type": "string"}, "edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "items": map[string]any{"type": "object", "properties": map[string]any{"old_content": map[string]any{"type": "string"}, "new_content": map[string]any{"type": "string"}}, "required": []string{"old_content", "new_content"}}}}, "required": []string{"path", "expected_hash", "edits"}}, Handler: func(ctx context.Context, args map[string]any) (any, error) {
 		path, _ := args["path"].(string)
-		resolved := path
-		if !filepath.IsAbs(path) {
-			resolved = filepath.Join(builtins.WorkspaceRoot(ctx, root), path)
+		if path == "" {
+			return nil, fmt.Errorf("file_edit: path is required")
 		}
 		// Guard runs before reading even though the outer alias has a new name.
 		readEvent := &hooks.Event{Type: hooks.EventToolCallBefore, Name: "file_read", Input: map[string]any{"path": path}}
@@ -133,8 +155,16 @@ func (o *Orchestrator) installFreshEdits(a *agent.Agent, root string) {
 				}
 			}
 		}
+		resolved, err := existingEditPath(ctx, root, path)
+		if err != nil {
+			return nil, fmt.Errorf("file_edit: %w", err)
+		}
 		data, err := os.ReadFile(resolved)
 		if err != nil {
+			return nil, fmt.Errorf("file_edit: read current file: %w", err)
+		}
+		expected, _ := args["expected_hash"].(string)
+		if err := checkEditHash("file_edit", path, expected, data); err != nil {
 			return nil, err
 		}
 		content := string(data)
@@ -142,17 +172,24 @@ func (o *Orchestrator) installFreshEdits(a *agent.Agent, root string) {
 		if !ok || len(edits) == 0 || len(edits) > 50 {
 			return nil, fmt.Errorf("file_edit requires 1–50 edits")
 		}
-		for _, raw := range edits {
+		for i, raw := range edits {
 			edit, ok := raw.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("invalid edit")
 			}
 			old, _ := edit["old_content"].(string)
 			next, ok := edit["new_content"].(string)
-			if old == "" || !ok || strings.Count(content, old) != 1 {
-				return nil, fmt.Errorf("file_edit: old_content must match exactly once")
+			if !ok {
+				return nil, fmt.Errorf("file_edit: edit %d requires new_content (use an empty string to delete)", i+1)
+			}
+			old, next, err = contextualEdit("file_edit", content, old, next, false)
+			if err != nil {
+				return nil, fmt.Errorf("edit %d: %w", i+1, err)
 			}
 			content = strings.Replace(content, old, next, 1)
+		}
+		if content == string(data) {
+			return nil, fmt.Errorf("file_edit: batch produces no changes")
 		}
 		writeArgs := map[string]any{"path": path, "content": content, "expected_hash": args["expected_hash"]}
 		evt := &hooks.Event{Type: hooks.EventToolCallBefore, Name: "file_write", Input: writeArgs}

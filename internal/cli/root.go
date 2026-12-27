@@ -409,10 +409,7 @@ Usage:
   chronos-code learn show <id>                           Show a suggestion's full YAML and rationale
   chronos-code learn accept <id>                         Apply a suggestion (agent or pattern)
   chronos-code learn reject <id>                          Discard a suggestion
-  chronos-code eval run [--update-baseline] [--md <path>]  Run the token-efficiency eval suite
-  chronos-code eval ppd --validate-only                    Validate the PPD benchmark registration
-  chronos-code eval ppd --report [--baseline <path>]       Report and gate completed PPD evidence
-  chronos-code team list                                   List configured teams
+` + evalHelp + `  chronos-code team list                                   List configured teams
   chronos-code team run <team_id> <message>                Run a team on a task
   chronos-code delivery backup <path> | restore <source> <new-path>  Offline delivery database snapshots
   chronos-code skills list                                  List discovered skills (project + user + bundled)
@@ -1622,7 +1619,7 @@ func runSession() error {
 		return fmt.Errorf("open storage: %w", err)
 	}
 	defer store.Close()
-	mgr := session.NewManager(store, dsn)
+	mgr := session.NewManager(store, dsn).WithUsageFiles(orchestrator.UsageFilesForDatabase(dsn))
 	ctx := context.Background()
 
 	switch os.Args[2] {

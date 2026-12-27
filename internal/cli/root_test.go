@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spawn08/chronos-code/internal/auth"
 	"github.com/spawn08/chronos-code/internal/budget"
 	"github.com/spawn08/chronos-code/internal/config"
 	"github.com/spawn08/chronos/engine/mcp"
@@ -122,17 +123,9 @@ func TestLoadConfigProviderOnlyUsesKnownDefault(t *testing.T) {
 
 func TestLoadConfigSelectsSoleAuthorizedProvider(t *testing.T) {
 	resetGlobalFlags(t, []string{"chronos-code", "config", "show"})
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CHRONOS_CODE_PROVIDER", "")
-	t.Setenv("CHRONOS_CODE_MODEL", "")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
-	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	isolateProviderEnv(t)
 	t.Setenv("OPENAI_API_KEY", "test-key")
-	for _, name := range []string{"CODEX_ACCESS_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY", "MISTRAL_API_KEY", "AZURE_OPENAI_API_KEY", "GROQ_API_KEY", "TOGETHER_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "FIREWORKS_API_KEY", "PERPLEXITY_API_KEY", "ANYSCALE_API_KEY"} {
-		t.Setenv(name, "")
-	}
-	cfg, err := loadConfigWithModelSelection()
+	cfg, err := loadConfigWithStore(auth.NewStoreWithBackend(restartKeyring{}, filepath.Join(t.TempDir(), "providers.json")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +158,7 @@ func TestLoadConfigAmbiguousModelRequiresProvider(t *testing.T) {
 	if err := stripGlobalFlags(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfigWithModelSelection(); err == nil || !strings.Contains(err.Error(), "supply --provider") {
+	if _, err := loadConfigWithStore(auth.NewStoreWithBackend(restartKeyring{}, filepath.Join(t.TempDir(), "providers.json"))); err == nil || !strings.Contains(err.Error(), "supply --provider") {
 		t.Fatalf("error = %v, want ambiguous-provider instruction", err)
 	}
 }

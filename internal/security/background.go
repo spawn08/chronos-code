@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,8 +84,8 @@ func NewBackgroundShells(dir string) *BackgroundShells {
 // streams to the shell's log file and records when output last arrived.
 type shellOutput struct {
 	mu       sync.Mutex
-	buf      []byte // the last shellBufferLimit bytes; the log file has all
-	base     int    // absolute offset of buf[0] in the whole output
+	buf      []byte // circular tail; full output stays in the log
+	total    int    // total bytes written, including bytes no longer buffered
 	file     *os.File
 	lastByte time.Time
 }
@@ -100,11 +101,19 @@ const shellBufferLimit = 4 * shellOutputTail
 func (o *shellOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.buf = append(o.buf, p...)
-	if drop := len(o.buf) - shellBufferLimit; drop > 0 {
-		o.buf = append(o.buf[:0], o.buf[drop:]...)
-		o.base += drop
+	next := o.total + len(p)
+	if next <= shellBufferLimit {
+		o.buf = append(o.buf, p...)
+	} else {
+		if len(o.buf) < shellBufferLimit {
+			o.buf = append(o.buf, make([]byte, shellBufferLimit-len(o.buf))...)
+		}
+		tail := p[max(0, len(p)-shellBufferLimit):]
+		start := (next - len(tail)) % shellBufferLimit
+		n := copy(o.buf[start:], tail)
+		copy(o.buf, tail[n:])
 	}
+	o.total = next
 	o.lastByte = time.Now()
 	if o.file != nil {
 		_, _ = o.file.Write(p)
@@ -117,9 +126,37 @@ func (o *shellOutput) Write(p []byte) (int, error) {
 func (o *shellOutput) since(n int) (string, int, time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	total := o.base + len(o.buf)
-	start := min(max(n-o.base, 0), len(o.buf))
-	return string(o.buf[start:]), total, o.lastByte
+	return o.sinceLocked(n), o.total, o.lastByte
+}
+
+func (o *shellOutput) sinceLocked(n int) string {
+	n = max(n, o.total-len(o.buf))
+	if n >= o.total {
+		return ""
+	}
+	start := n % shellBufferLimit
+	length := o.total - n
+	if start+length <= len(o.buf) {
+		return string(o.buf[start : start+length])
+	}
+	var b strings.Builder
+	b.Grow(length)
+	b.Write(o.buf[start:])
+	b.Write(o.buf[:length-(len(o.buf)-start)])
+	return b.String()
+}
+
+func (o *shellOutput) tailSince(n int) (string, int, time.Time, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	start := max(n, o.total-shellOutputTail)
+	return o.sinceLocked(start), o.total, o.lastByte, start > n
+}
+
+func (o *shellOutput) lastOutput() time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.lastByte
 }
 
 // start runs command in dir and returns once it exits or yield passes,
@@ -192,7 +229,7 @@ func (b *BackgroundShells) report(sh *backgroundShell, final bool) map[string]an
 	default:
 	}
 	sh.readMu.Lock()
-	text, total, last := sh.output.since(sh.readCount)
+	text, total, last, truncated := sh.output.tailSince(sh.readCount)
 	sh.readCount = total
 	sh.readMu.Unlock()
 	result := map[string]any{
@@ -201,7 +238,6 @@ func (b *BackgroundShells) report(sh *backgroundShell, final bool) map[string]an
 		"artifact_id": "shell:" + sh.id,
 		"elapsed_ms":  time.Since(sh.started).Milliseconds(),
 	}
-	text, truncated := tailOutput(text)
 	result["output"] = text
 	if truncated {
 		result["output_truncated"] = true
@@ -245,8 +281,12 @@ func (b *BackgroundShells) await(ctx context.Context, id string, pattern *regexp
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
+	var ticks <-chan time.Time
+	if pattern != nil {
+		tick := time.NewTicker(200 * time.Millisecond)
+		defer tick.Stop()
+		ticks = tick.C
+	}
 	scanned := 0 // absolute offset already scanned for pattern
 	for {
 		select {
@@ -256,7 +296,7 @@ func (b *BackgroundShells) await(ctx context.Context, id string, pattern *regexp
 			return b.report(sh, false), nil
 		case <-ctx.Done():
 			return b.report(sh, false), nil
-		case <-tick.C:
+		case <-ticks:
 			if pattern != nil {
 				text, total := sh.unreadFrom(scanned - patternOverlap)
 				scanned = total
@@ -304,7 +344,7 @@ func (b *BackgroundShells) RunningContext(ctx context.Context) []string {
 			state = fmt.Sprintf("exited %d (output not yet read)", sh.exitCode)
 		default:
 		}
-		_, _, last := sh.output.since(0)
+		last := sh.output.lastOutput()
 		lines = append(lines, fmt.Sprintf("%s %q %s for %s, last output %s ago", sh.id, sh.command, state,
 			time.Since(sh.started).Round(time.Second), time.Since(last).Round(time.Second)))
 	}
@@ -336,6 +376,18 @@ func tailOutput(s string) (string, bool) {
 		cut++
 	}
 	return "…[earlier output in log_path]\n" + s[cut:], true
+}
+
+// NewListShellsTool inspects only jobs owned by the current tenant and session.
+func NewListShellsTool(shells *BackgroundShells) *tool.Definition {
+	return &tool.Definition{
+		Name: "list_shells", Permission: tool.PermAllow, Effects: []tool.Effect{tool.EffectRead},
+		Description: "List running and uncollected background shell jobs in this session without reading or consuming output.",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
+			return map[string]any{"jobs": shells.Snapshots(ctx)}, nil
+		},
+	}
 }
 
 // NewAwaitShellTool waits on a background shell without polling.

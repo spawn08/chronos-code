@@ -240,14 +240,18 @@ func (m *appModel) advanceWizard(value string) (tea.Model, tea.Cmd) {
 		if provider, ok := strings.CutPrefix(value, "existing:"); ok {
 			m.wizard = nil
 			m.handleWhoamiCommand(provider)
-			m.viewport.SetContent(m.renderTranscript())
+			m.selection = transcriptSelection{}
+			m.viewportViewValid = false
+			m.setViewportContent(m.renderTranscript())
 			m.viewport.GotoBottom()
 			return m, nil
 		}
 		if value == subscriptionLoginValue {
 			m.wizard = nil
 			cmd := m.startSubscriptionLogin()
-			m.viewport.SetContent(m.renderTranscript())
+			m.selection = transcriptSelection{}
+			m.viewportViewValid = false
+			m.setViewportContent(m.renderTranscript())
 			m.viewport.GotoBottom()
 			return m, cmd
 		}
@@ -316,7 +320,9 @@ func (m *appModel) submitWizardInput() (tea.Model, tea.Cmd) {
 	default:
 		cmd = m.handleLoginCommand(w.provider + " " + line)
 	}
-	m.viewport.SetContent(m.renderTranscript())
+	m.selection = transcriptSelection{}
+	m.viewportViewValid = false
+	m.setViewportContent(m.renderTranscript())
 	m.viewport.GotoBottom()
 	return m, cmd
 }
