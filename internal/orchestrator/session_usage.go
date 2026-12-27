@@ -202,15 +202,10 @@ func (o *Orchestrator) finishUnsuccessfulSessionUsage(ctx context.Context, evt *
 	return o.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: !known || attempts > 0})
 }
 
-func (o *Orchestrator) recordSessionUsage(ctx context.Context, evt *hooks.Event, usage model.Usage, spent budget.Microdollars, unpriced bool) error {
+func (o *Orchestrator) recordSessionUsage(ctx context.Context, evt *hooks.Event, usage model.Usage, delta budget.SessionCost) error {
 	id := storage.SessionFromContext(ctx)
-	record := sessionUsageRecord{Cost: budget.SessionCost{
-		InputTokens: int64(max(0, usage.UncachedPromptTokens())), OutputTokens: int64(max(0, usage.CompletionTokens)),
-		CacheReadTokens: int64(max(0, usage.CacheReadTokens)), CacheCreationTokens: int64(max(0, usage.CacheCreationTokens)), SpentMicrodollars: spent,
-	}}
-	if unpriced {
-		record.Cost.UnpricedCalls = 1
-	}
+	evt.Metadata[budget.SettledCostKey] = delta
+	record := sessionUsageRecord{Cost: delta}
 	req, _ := evt.Input.(*model.ChatRequest)
 	delegated, _ := ctx.Value(subagentActiveKey{}).(bool)
 	child, _ := ctx.Value(childContextKey{}).(*childContext)

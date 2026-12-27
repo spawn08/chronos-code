@@ -493,6 +493,14 @@ func (e *telemetryEvent) recordUsage(evt *hooks.Event) {
 	if evt.Type != hooks.EventModelCallAfter {
 		return
 	}
+	// The catalog can change in flight. Prefer the session's pinned charge;
+	// standalone telemetry recorders still price the provider report below.
+	if delta, ok := evt.Metadata[budget.SettledCostKey].(budget.SessionCost); ok {
+		e.inputTokens, e.outputTokens = int(delta.InputTokens), int(delta.OutputTokens)
+		e.cacheRead, e.cacheWrite = int(delta.CacheReadTokens), int(delta.CacheCreationTokens)
+		e.costMicros, e.unpriced = int64(delta.SpentMicrodollars), delta.UnpricedCalls > 0
+		return
+	}
 	response, _ := evt.Output.(*model.ChatResponse)
 	if !budget.ReportedUsage(response) {
 		return

@@ -91,6 +91,19 @@ func WithModelUsageObserver(ctx context.Context, observe func(string, model.Usag
 	return context.WithValue(ctx, modelUsageObserverKey{}, observe)
 }
 
+// sessionPrice preserves the admission decision across catalog refreshes.
+// A standalone delivery hook has no session reservation and must look up rates.
+func sessionPrice(event *hooks.Event) (price budget.ModelPrice, err error, admitted bool) {
+	if reserved, ok := event.Metadata[budgetReservationMetadataKey].(budgetReservation); ok {
+		price, err = reserved.tracker.ReservedPrice(reserved.id)
+		return price, err, true
+	}
+	if _, ok := event.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
+		return budget.ModelPrice{}, budget.ErrUnknownModel, true
+	}
+	return budget.ModelPrice{}, nil, false
+}
+
 func recordTaskRound(ctx context.Context, event *hooks.Event) error {
 	runtime, ok := taskRuntimeFromContext(ctx)
 	if !ok || event.Type != hooks.EventModelCallAfter {
@@ -100,17 +113,9 @@ func recordTaskRound(ctx context.Context, event *hooks.Event) error {
 	if !budget.ReportedUsage(response) {
 		return nil
 	}
-	var price budget.ModelPrice
-	var err error
-	if reserved, ok := event.Metadata[budgetReservationMetadataKey].(budgetReservation); ok {
-		price, err = reserved.tracker.ReservedPrice(reserved.id)
-		if err != nil {
-			return err
-		}
-	} else if _, ok := event.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
-		err = budget.ErrUnknownModel
-	} else {
-		return nil
+	price, err, admitted := sessionPrice(event)
+	if !admitted || err != nil && !errors.Is(err, budget.ErrUnknownModel) {
+		return err
 	}
 	runtime.usageMu.Lock()
 	defer runtime.usageMu.Unlock()
@@ -162,7 +167,12 @@ func (deliveryUsageHook) Before(ctx context.Context, event *hooks.Event) error {
 		return execution.ErrInvalidDelivery
 	}
 	estimate := input + maximum
-	price, priceErr := budget.PriceForModel(modelID)
+	price, priceErr, admitted := sessionPrice(event)
+	if !admitted {
+		price, priceErr = budget.PriceForModel(modelID)
+	} else if priceErr != nil && !errors.Is(priceErr, budget.ErrUnknownModel) {
+		return priceErr
+	}
 	known := priceErr == nil
 	if lease.Lease.Delivery.MaxCostMicrodollars > 0 && priceErr != nil {
 		return execution.ErrUnknownPricing

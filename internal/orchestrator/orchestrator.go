@@ -959,8 +959,8 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	if unpriced, ok := evt.Metadata[budgetUnpricedMetadataKey].(budgetUnpriced); ok {
 		delete(evt.Metadata, budgetUnpricedMetadataKey)
 		if resp, ok := evt.Output.(*model.ChatResponse); ok && budget.ReportedUsage(resp) {
-			unpriced.tracker.RecordUnpriced(unpriced.sessionID, resp.Usage)
-			return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, 0, true)
+			delta := unpriced.tracker.RecordUnpriced(unpriced.sessionID, resp.Usage)
+			return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, delta)
 		}
 		return h.orchestrator.finishUnsuccessfulSessionUsage(ctx, evt)
 	}
@@ -973,18 +973,11 @@ func (h budgetHook) After(ctx context.Context, evt *hooks.Event) error {
 	if !budget.ReportedUsage(resp) {
 		return errors.Join(reservation.tracker.ReconcileUsage(reservation.id, model.Usage{}), h.orchestrator.finishUnsuccessfulSessionUsage(ctx, evt))
 	}
-	price, err := reservation.tracker.ReservedPrice(reservation.id)
-	if err != nil {
-		return err
-	}
-	spent, err := price.IncurredCost(resp.Usage)
+	delta, err := reservation.tracker.SettleUsage(reservation.id, resp.Usage)
 	if err != nil {
 		return errors.Join(err, reservation.tracker.ReconcileUsage(reservation.id, model.Usage{}), h.orchestrator.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: true}))
 	}
-	if err := reservation.tracker.ReconcileUsage(reservation.id, resp.Usage); err != nil {
-		return errors.Join(err, h.orchestrator.finishSessionUsage(ctx, evt, sessionUsageRecord{Incomplete: true}))
-	}
-	return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, spent, false)
+	return h.orchestrator.recordSessionUsage(ctx, evt, resp.Usage, delta)
 }
 
 // Bind IDs up front for tool and broker contexts, but only persist the primary
