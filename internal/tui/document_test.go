@@ -213,6 +213,39 @@ func TestWorkspaceSourceLinePreview(t *testing.T) {
 	}
 }
 
+func TestWorkspaceMarkdownLinePreviewKeepsFormatting(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	const target = "README.md"
+	text := strings.Repeat("wrap this paragraph across the preview ", 12) + "\n" +
+		"| Column |\n| --- |\n| A value |\n\n" +
+		"# Install\n**First step**\n" + strings.Repeat("after\n", 30)
+	if err := os.WriteFile(filepath.Join(m.workspaceRoot(), target), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{":6", ":6:3", "#L6"} {
+		m.Update(m.requestDocument(target + suffix)())
+		for _, width := range []int{120, 68} {
+			m.Update(tea.WindowSizeMsg{Width: width, Height: 20})
+			if m.document == nil || m.document.kind() != "Markdown" {
+				t.Fatalf("%s at width %d did not open formatted Markdown", suffix, width)
+			}
+			view := ansi.Strip(m.document.viewport.View())
+			if !strings.HasPrefix(view, "Install\nFirst step") || !strings.Contains(ansi.Strip(m.View().Content), "README.md:6") {
+				t.Fatalf("%s at width %d did not jump to the formatted heading: %q", suffix, width, view)
+			}
+		}
+	}
+	m.Update(m.requestDocument(target + ":5")())
+	if view := ansi.Strip(m.document.viewport.View()); !strings.HasPrefix(view, "\nInstall\nFirst step") {
+		t.Fatalf("blank line after table did not preserve the formatted heading below: %q", view)
+	}
+	m.Update(m.requestDocument(target + ":4")())
+	if view := ansi.Strip(m.document.viewport.View()); !strings.HasPrefix(view, "┌") || !strings.Contains(view, "A value") {
+		t.Fatalf("line inside table did not jump to its rendered block: %q", view)
+	}
+}
+
 func TestTranscriptWebLinkAfterWrap(t *testing.T) {
 	m := newTestAppModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 38, Height: 20})

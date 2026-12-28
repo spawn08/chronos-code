@@ -3030,12 +3030,6 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 		default:
 			m.appendError(fmt.Errorf("usage: /plan [on|off]"))
 		}
-	case "/ppd":
-		if strings.TrimSpace(arg) == "" {
-			m.appendError(fmt.Errorf("usage: /ppd <task>"))
-			break
-		}
-		return m.handleSubmit("PPD: " + arg)
 	case "/learn":
 		m.handleLearnCommand(arg)
 	case "/sandbox":

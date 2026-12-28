@@ -88,22 +88,6 @@ model_routing:
         provider: "anthropic"
         model: "claude-opus-5-5"
 
-# The legacy-named ppd section. A PPD directive tells the primary agent to run
-# a rolling plan: planner frontier, update_plan, per-step verification,
-# re-plan. Shadow mode (default) gives the directive to explicit requests
-# ("/ppd" or "PPD" in the message); unsolicited hints require agent_led: false.
-# Enabled mode gives the directive to every
-# qualifying request. "disabled" skips the policy.
-ppd:
-  version: "v1"
-  mode: "shadow"
-  specialist: "planner"
-  max_planner_calls: 1
-  thresholds:
-    min_files: 3
-    min_packages: 2
-    min_estimated_calls: 5
-
 # Intent → Agent mapping
 intent_routing:
 

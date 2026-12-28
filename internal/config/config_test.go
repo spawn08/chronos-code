@@ -758,7 +758,7 @@ func TestLoadDropsUnknownSubAgentsWithWarning(t *testing.T) {
 				t.Fatal(err)
 			}
 			file := filepath.Join(dir, "chronos-code.yaml")
-			body := "id: chronos-code\nname: Chronos Code\nsub_agents:\n- coder\n- ppd-planner\n- delivery-strategist\n"
+			body := "id: chronos-code\nname: Chronos Code\nsub_agents:\n- coder\n- retired-helper\n- obsolete-reviewer\n"
 			if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -774,7 +774,7 @@ func TestLoadDropsUnknownSubAgentsWithWarning(t *testing.T) {
 					t.Errorf("sub_agents = %v, want [coder]", a.SubAgents)
 				}
 			}
-			if len(cfg.Warnings) != 2 || !strings.Contains(cfg.Warnings[0], "ppd-planner") || !strings.Contains(cfg.Warnings[0], file) {
+			if len(cfg.Warnings) != 2 || !strings.Contains(cfg.Warnings[0], "retired-helper") || !strings.Contains(cfg.Warnings[0], file) {
 				t.Errorf("warnings = %q, want two naming the agent and %s", cfg.Warnings, file)
 			}
 		})

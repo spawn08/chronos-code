@@ -886,12 +886,6 @@ func Load(configPath string) (*Config, error) {
 	return base, nil
 }
 
-// pruneUnknownSubAgents drops sub_agents entries naming no configured agent,
-// with a warning. Copies of agent files exported by an older `init`
-// (project .chronos-code/agents or ~/.chronos-code/agents) keep listing
-// agents later removed from the bundle, such as ppd-planner or
-// delivery-strategist; failing startup on such a stale reference left
-// chronos-code unusable in that project until the file was found and edited.
 // agentFileHint names the file an agent was loaded from, when known.
 func agentFileHint(cfg *Config, id string) string {
 	if path := cfg.agentFiles[strings.ToLower(id)]; path != "" {
@@ -900,6 +894,8 @@ func agentFileHint(cfg *Config, id string) string {
 	return ""
 }
 
+// pruneUnknownSubAgents warns and drops entries that name no configured agent.
+// Older exported agent files can still list roles that are no longer bundled.
 func pruneUnknownSubAgents(cfg *Config) {
 	known := make(map[string]bool, len(cfg.Agents))
 	for _, a := range cfg.Agents {

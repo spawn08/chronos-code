@@ -19,7 +19,6 @@
 **Ceremony-inducing instructions**
 - Mandatory `git diff --stat`, plus "Run each as its own shell command with no pipes, output redirection, or chained commands". This exposes a harness implementation detail, the evidence classifier, and forces extra turns.
 - "any later edit or mutating command makes that evidence stale". Combined with the gate, this produces the re-run loop.
-- The `ppdLoopDirective` (orchestrator.go:2635) forces planner, then update_plan, then a planner re-spawn. Each spawn costs a fresh context.
 - The routing hint "spawn_subagent <specialist> if that specialist loop is needed" invites spawning.
 
 **Missing guidance**

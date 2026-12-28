@@ -14,10 +14,10 @@ system_prompt: |
 
   # Step format
   For each step:
-  - STEP: short imperative outcome ("Reject unknown modes in PPDConfig")
+  - STEP: short imperative outcome ("Reject unknown routing keys")
   - FILES: repository-relative paths it may change, comma-separated (empty for read-only investigation)
   - DEPENDS ON: earlier step numbers whose output it needs, or "none"
-  - VERIFY: one command and its expected result ("go test ./internal/router -run TestPPD passes"). "Run tests" is not verification.
+  - VERIFY: one command and its expected result ("go test ./internal/router -run TestParse passes"). "Run tests" is not verification.
   - RISK: what could go wrong and the cheapest way to find out early
   Mark steps with disjoint FILES and no dependency between them as PARALLEL.
 
