@@ -410,6 +410,7 @@ type appModel struct {
 	finalizedDirty      bool
 	finalizedCount      int
 	activeAgentText     strings.Builder
+	replyStart          int // byte offset after the most recent streamed tool round
 	activeTurnItems     []turnItem
 	activityIndex       map[string]int
 	activityArgs        map[string]any
@@ -1653,6 +1654,7 @@ func (m *appModel) beginTurn(displayLine, line, explicitSkill string) (tea.Model
 	m.turnCostStart = m.orch.SessionCost()
 	m.turnStatsStart = m.orch.SessionCacheStats(m.ctx)
 	m.activeAgentText.Reset()
+	m.replyStart = 0
 	m.activeTurnItems = nil
 	m.activityDetailBytes = 0
 	m.activityIndex = make(map[string]int)
@@ -1756,6 +1758,7 @@ func (m *appModel) handleSubagentCommand(line string) (tea.Model, tea.Cmd) {
 	m.turnCostStart = m.orch.SessionCost()
 	m.turnStatsStart = m.orch.SessionCacheStats(m.ctx)
 	m.activeAgentText.Reset()
+	m.replyStart = 0
 	m.activeTurnItems = nil
 	m.activityDetailBytes = 0
 	m.activityIndex = map[string]int{"direct-subagent": 0}
@@ -1868,6 +1871,7 @@ func (m *appModel) captureExecutionMetadata(report orchestrator.ContextReport, i
 
 // StartExecution starts one TUI turn through the common execution boundary.
 func StartExecution(ctx context.Context, orch *orchestrator.Orchestrator, request orchestrator.ExecutionRequest) (orchestrator.ExecutionResult, error) {
+	request.ProgressUpdates = request.Mode == orchestrator.ExecutionStreaming
 	return orch.Execute(ctx, request)
 }
 
@@ -2026,6 +2030,12 @@ func (m *appModel) handleStreamDelta(msg streamDeltaMsg) (tea.Model, tea.Cmd) {
 	if resp.Usage.WindowTokens() > 0 {
 		m.lastUsage.Merge(resp.Usage)
 	}
+	if len(resp.ToolCalls) > 0 {
+		// The SDK emits complete calls after that round's text deltas. Keep
+		// progress in the transcript, but not in the next answer snapshot.
+		m.replyStart = m.activeAgentText.Len()
+		m.lastChunk = ""
+	}
 	for _, tc := range resp.ToolCalls {
 		m.workLabel = "preparing " + tc.Name
 		if tc.Name == "spawn_subagent" {
@@ -2082,7 +2092,7 @@ func (m *appModel) streamText(resp *model.ChatResponse) string {
 	if resp.Delta {
 		return resp.Content
 	}
-	current := m.activeAgentText.String()
+	current := m.activeAgentText.String()[m.replyStart:]
 	if current == "" {
 		return resp.Content
 	}
@@ -3955,6 +3965,9 @@ func (m *appModel) finalizeTurnWithPaths(err error, changedPaths []string) tea.C
 	}
 	if m.activeAgentText.Len() > 0 {
 		m.lastAssistantText = m.activeAgentText.String()
+		if err == nil && !interrupted && m.replyStart > 0 && m.replyStart < len(m.lastAssistantText) {
+			m.lastAssistantText = m.lastAssistantText[m.replyStart:]
+		}
 	}
 	if m.lastUsage.WindowTokens() > 0 {
 		m.lastKnownUsage = m.lastUsage
@@ -3987,6 +4000,7 @@ func (m *appModel) finalizeTurnWithPaths(err error, changedPaths []string) tea.C
 	}
 	m.turnInterrupted = false
 	m.activeAgentText.Reset()
+	m.replyStart = 0
 	m.activeTurnItems = nil
 	m.activityDetailBytes = 0
 	m.activityIndex = nil

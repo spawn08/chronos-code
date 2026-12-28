@@ -174,6 +174,8 @@ type ExecutionRequest struct {
 	VerificationMode        verification.Mode
 	VerificationObligations []verification.Obligation
 	VerificationEvents      []execution.Event
+	// ProgressUpdates opts a conversational stream into the bundled progress policy.
+	ProgressUpdates bool
 	// BoundedContext prevents ambient prompt augmentation for durable plan nodes.
 	BoundedContext bool
 	// PendingInput, when set, lets the caller add user input to the running
@@ -2215,6 +2217,12 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 		ctx, taskCancel = context.WithTimeout(ctx, time.Duration(o.cfg.Repair.WallTimeSec)*time.Second)
 	}
 	if request.Mode == ExecutionStreaming {
+		if request.ProgressUpdates && !request.BoundedContext && agentID == DefaultPrimaryAgentID && o.leanContext() &&
+			o.cfg.InteractiveProgress.Prompt != "" && !strings.Contains(a.SystemPrompt, operatorPromptHeader) {
+			if turn, _ := ctx.Value(turnPinsKey{}).(*turnPins); turn != nil {
+				turn.progress = &turnProgress{since: time.Now()}
+			}
+		}
 		if o.runtimeMemory == nil {
 			result.Stream, err = o.executeStreamWithRecovery(ctx, a, sessionID, message)
 			if err == nil {

@@ -212,3 +212,27 @@ func TestTaskReceiptRequiresConcreteEvidence(t *testing.T) {
 		t.Fatalf("unsafe or unsupported receipt: %q", got)
 	}
 }
+
+func TestStreamProgressRemainsVisibleButCopyLastUsesFinalReply(t *testing.T) {
+	m := newTestAppModel(t)
+	m.sending = true
+	send := func(resp *model.ChatResponse) { m.handleStreamDelta(streamDeltaMsg{ctx: m.ctx, resp: resp}) }
+	for i, text := range []string{"Checking the parser.", "Found the failing case."} {
+		send(&model.ChatResponse{Content: text, Delta: true})
+		send(&model.ChatResponse{Delta: true, ToolCalls: []model.ToolCall{{ID: fmt.Sprintf("call-%d", i), Name: "file_read"}}})
+	}
+	send(&model.ChatResponse{Content: "Fixed the parser.", Delta: true})
+	const answer = "Fixed the parser. All tests passed."
+	send(&model.ChatResponse{Content: answer, StopReason: model.StopReasonEnd})
+	m.Update(streamDoneMsg{})
+	got, _, err := m.copyText("last")
+	if err != nil || got != answer {
+		t.Fatalf("copied %q, err=%v", got, err)
+	}
+	transcript := ansi.Strip(strings.Join(m.blocks, "\n"))
+	for _, part := range []string{"Checking the parser.", "Found the failing case.", answer} {
+		if strings.Count(transcript, part) != 1 {
+			t.Fatalf("want %q once in %q", part, transcript)
+		}
+	}
+}

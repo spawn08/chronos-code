@@ -793,3 +793,12 @@ func TestEmbeddedInteractiveCostDefaults(t *testing.T) {
 		t.Fatal("interactive sessions should not opt in to premium cache writes")
 	}
 }
+
+func TestCustomPersonaKeepsItsOwnCommunicationPolicy(t *testing.T) {
+	cfg := new(Config)
+	cfg.Agents = []agent.AgentConfig{{ID: "chronos-code", System: "Reply with only the requested JSON object."}}
+	injectSystemPrompts(cfg)
+	if cfg.InteractiveProgress != (InteractiveProgress{}) {
+		t.Fatal("bundled progress guidance applied to a custom persona")
+	}
+}
