@@ -322,9 +322,17 @@ func (b *BackgroundShells) kill(ctx context.Context, id string) (map[string]any,
 	default:
 	}
 	sh.cmd.Kill()
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return b.confirmStopped(waitCtx, sh)
+}
+
+func (b *BackgroundShells) confirmStopped(ctx context.Context, sh *backgroundShell) (map[string]any, error) {
 	select {
 	case <-sh.done:
-	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
+		// Do not consume output or claim success if Wait has not returned.
+		return nil, fmt.Errorf("shell %q stop requested but exit not confirmed; use await_shell: %w", sh.id, ctx.Err())
 	}
 	r := b.report(sh, true)
 	r["killed"] = true

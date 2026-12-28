@@ -81,6 +81,38 @@ func TestCollectReviewIncludesTrackedUntrackedAndDeletedFiles(t *testing.T) {
 	}
 }
 
+func TestCollectReviewCleanWorktree(t *testing.T) {
+	dir, git := gitRepo(t)
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "initial")
+	snap, err := collectReview(t.Context(), dir, "")
+	if err != nil || len(snap.files) != 0 || snap.truncated {
+		t.Fatalf("clean worktree = %+v, %v", snap, err)
+	}
+	rows, _, _ := renderReview(snap, reviewFilesOnly, 48)
+	if !strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "No workspace changes.") {
+		t.Fatalf("missing clean state: %q", rows)
+	}
+}
+
+func TestCollectReviewOutsideWorktree(t *testing.T) {
+	for _, bare := range []bool{false, true} {
+		t.Run(strconv.FormatBool(bare), func(t *testing.T) {
+			dir := t.TempDir()
+			if bare {
+				cmd := exec.Command("git", "init", "--bare", "-q", dir)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git init --bare: %v: %s", err, out)
+				}
+			} else {
+				t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+			}
+			if _, err := collectReview(t.Context(), dir, ""); err == nil || !strings.Contains(err.Error(), "require a Git worktree") {
+				t.Fatalf("review outside a worktree: %v", err)
+			}
+		})
+	}
+}
+
 func TestCollectReviewWithoutCommits(t *testing.T) {
 	dir, git := gitRepo(t)
 	writeFile(t, filepath.Join(dir, "staged.go"), "x\n")

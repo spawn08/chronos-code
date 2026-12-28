@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,27 @@ func TestExplicitBackgroundShellLifecycle(t *testing.T) {
 	}
 	if jobs := shells.Snapshots(ctx); len(jobs) != 0 {
 		t.Fatalf("kill did not collect job: %v", jobs)
+	}
+}
+
+func TestShellStopWithoutConfirmedExitPreservesJob(t *testing.T) {
+	ctx := storage.WithSession(t.Context(), "owner")
+	shells := NewBackgroundShells(t.TempDir())
+	sh := &backgroundShell{id: "sh-test", session: "owner", tenant: storage.TenantFromContext(ctx), done: make(chan struct{}), output: &shellOutput{}}
+	sh.output.Write([]byte("pending output"))
+	shells.shells[sh.id] = sh
+	waitCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	if result, err := shells.confirmStopped(waitCtx, sh); result != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unconfirmed stop = %v, %v", result, err)
+	}
+	if got, err := shells.get(ctx, sh.id); got != sh || err != nil {
+		t.Fatalf("unconfirmed stop removed the job: %v", err)
+	}
+	close(sh.done)
+	result, err := shells.await(ctx, sh.id, nil, time.Second)
+	if err != nil || result["status"] != "exited" || result["output"] != "pending output" {
+		t.Fatalf("await after unconfirmed stop = %v, %v", result, err)
 	}
 }
 

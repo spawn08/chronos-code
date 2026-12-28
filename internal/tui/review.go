@@ -69,10 +69,22 @@ func emptyTree(ctx context.Context, dir string) (string, error) {
 // files, with HEAD. filter narrows it to a file or folder of the workspace.
 func collectReview(ctx context.Context, dir, filter string) (reviewSnapshot, error) {
 	snap := reviewSnapshot{filter: filter}
+	// Only a worktree can have an unborn HEAD that we can review.
+	var worktree diffOutput
+	if err := runGitDiff(ctx, dir, &worktree, "rev-parse", "--is-inside-work-tree"); err != nil {
+		return snap, fmt.Errorf("workspace changes require a Git worktree: %w", err)
+	}
+	if strings.TrimSpace(worktree.text.String()) != "true" {
+		return snap, fmt.Errorf("workspace changes require a Git worktree")
+	}
 	base := "HEAD"
-	verify := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "-q", "HEAD")
+	verify := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "-q", "HEAD^{commit}")
 	verify.Dir = dir
-	if verify.Run() != nil {
+	if err := verify.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return snap, fmt.Errorf("verify Git HEAD: %w", err)
+		}
 		tree, err := emptyTree(ctx, dir)
 		if err != nil {
 			return snap, err

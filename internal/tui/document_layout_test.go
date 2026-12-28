@@ -204,6 +204,53 @@ func TestWorkspaceDiffResizeKeepsSelectedPatchAndScroll(t *testing.T) {
 	}
 }
 
+func TestDockedPanelsKeepDividerAtTerminalColumnWhileScrolling(t *testing.T) {
+	const cluster = "🏳️‍🌈"
+	if ansi.WcWidth.StringWidth(cluster) == ansi.GraphemeWidth.StringWidth(cluster) {
+		t.Fatal("fixture must have different widths in the two terminal modes")
+	}
+	for _, review := range []bool{false, true} {
+		m := newTestAppModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 124, Height: 24})
+		text := strings.Repeat(cluster+" PANEL ROW\n", 60)
+		var column int
+		var view func(string) string
+		var offset func() int
+		if review {
+			files := parseReviewDiff("diff --git a/a b/a\n@@ -1,60 +1,60 @@\n" + strings.Repeat(" "+cluster+" PANEL ROW\n", 60))
+			m.openReview("")
+			m.Update(reviewLoadedMsg{id: m.reviewRequest, snap: reviewSnapshot{files: files}})
+			column, view = m.reviewColumn(), m.reviewView
+			offset = func() int { return m.review.offset }
+		} else {
+			writeFile(t, filepath.Join(m.workspaceRoot(), "preview.txt"), text)
+			m.Update(m.requestDocument("preview.txt")())
+			column, view = m.documentStartCol()-2, m.documentView
+			offset = m.document.viewport.YOffset
+		}
+		body := strings.Repeat("CHAT "+strings.Repeat(cluster, 15)+"\n", m.viewport.Height())
+		for _, method := range []ansi.Method{ansi.WcWidth, ansi.GraphemeWidth} {
+			if method == ansi.GraphemeWidth {
+				m.Update(tea.ModeReportMsg{Mode: ansi.ModeUnicodeCore, Value: ansi.ModeReset})
+			}
+			before := offset()
+			m.Update(tea.MouseWheelMsg(tea.Mouse{X: column + 3, Y: 5, Button: tea.MouseWheelDown}))
+			if offset() <= before {
+				t.Fatalf("review=%v: wheel did not scroll the pane", review)
+			}
+			for _, row := range strings.Split(ansi.Strip(view(body)), "\n") {
+				left, divider, ok := strings.Cut(row, "│")
+				if review && !ok {
+					left, divider, ok = strings.Cut(row, "↔")
+				}
+				if !ok || method.StringWidth(left) != column || method.StringWidth(row) > m.width || strings.Contains(divider, "CHAT") {
+					t.Fatalf("review=%v method=%v: divider not at column %d: %q", review, method, column, row)
+				}
+			}
+		}
+	}
+}
+
 func TestPreviewHeaderButtons(t *testing.T) {
 	for _, width := range []int{124, 90, 60} {
 		m := newTestAppModel(t)

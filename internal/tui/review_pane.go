@@ -556,16 +556,16 @@ func (m *appModel) reviewView(body string) string {
 		}
 		line := ""
 		if i < len(left) {
-			line = ansi.Truncate(left[i], x, "")
+			line = m.cellWidth.Truncate(left[i], x, "")
 		}
-		out.WriteString(line + strings.Repeat(" ", max(0, x-ansi.StringWidth(line))))
+		out.WriteString(line + strings.Repeat(" ", max(0, x-m.cellWidth.StringWidth(line))))
 		if i == height/2 {
 			out.WriteString(styleReviewActive.Render("↔"))
 		} else {
 			out.WriteString(styleSeparator.Render("│"))
 		}
 		if i < len(panel) {
-			out.WriteString(ansi.Truncate(panel[i], m.width-x-1, ""))
+			out.WriteString(m.cellWidth.Truncate(panel[i], m.width-x-1, ""))
 		}
 	}
 	return out.String()

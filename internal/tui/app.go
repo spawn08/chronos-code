@@ -395,6 +395,7 @@ type appModel struct {
 	clipboardWrite func(string) error
 
 	width, height int
+	cellWidth     ansi.Method // Bubble Tea defaults to wcwidth until Unicode mode is negotiated.
 	workDir       string
 	ready         bool
 
@@ -640,6 +641,14 @@ func (m *appModel) Init() tea.Cmd {
 func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.perf.recordUpdateStart()
 	switch msg := msg.(type) {
+	case tea.ModeReportMsg:
+		if msg.Mode == ansi.ModeUnicodeCore && (msg.Value == ansi.ModeReset || msg.Value == ansi.ModeSet || msg.Value == ansi.ModePermanentlySet) {
+			m.cellWidth = ansi.GraphemeWidth
+			if m.document != nil {
+				m.document.frame = documentFrame{}
+			}
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.selection = transcriptSelection{}
 		if m.document != nil {

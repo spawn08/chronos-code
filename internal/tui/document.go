@@ -382,14 +382,14 @@ func (m *appModel) documentView(body string) string {
 		if docked {
 			chat, tail, _ := strings.Cut(body, "\n")
 			body = tail
-			chat = ansi.Truncate(chat, leftWidth, "")
+			chat = m.cellWidth.Truncate(chat, leftWidth, "")
 			out.WriteString(chat)
-			out.WriteString(strings.Repeat(" ", leftWidth-ansi.StringWidth(chat)))
+			out.WriteString(strings.Repeat(" ", max(0, leftWidth-m.cellWidth.StringWidth(chat))))
 			out.WriteString(divider)
 		} else {
 			out.WriteString(prefix)
 		}
-		out.WriteString(row)
+		out.WriteString(m.cellWidth.Truncate(row, p.viewport.Width(), ""))
 	}
 	f.composed = out.String()
 	return f.composed
