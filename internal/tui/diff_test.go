@@ -5,13 +5,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
-func TestWorkspaceDiffIncludesTrackedAndUntrackedEdits(t *testing.T) {
+func gitRepo(t *testing.T) (string, func(...string)) {
+	t.Helper()
 	dir := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -22,52 +26,254 @@ func TestWorkspaceDiffIncludesTrackedAndUntrackedEdits(t *testing.T) {
 		}
 	}
 	git("init", "-q")
-	if err := os.WriteFile(filepath.Join(dir, "tracked.go"), []byte("old line\n"), 0600); err != nil {
+	return dir, git
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "tracked.go")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCollectReviewIncludesTrackedUntrackedAndDeletedFiles(t *testing.T) {
+	dir, git := gitRepo(t)
+	writeFile(t, filepath.Join(dir, "tracked.go"), "old line\nsame\n")
+	writeFile(t, filepath.Join(dir, "gone.txt"), "bye\n")
+	writeFile(t, filepath.Join(dir, "sub", "keep.go"), "a\n")
+	git("add", ".")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial")
-	if err := os.WriteFile(filepath.Join(dir, "tracked.go"), []byte("new line\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(dir, "tracked.go"), "new line\nsame\n")
 	git("add", "tracked.go")
-	if err := os.WriteFile(filepath.Join(dir, "new file.go"), []byte("created line\n"), 0600); err != nil {
+	writeFile(t, filepath.Join(dir, "sub", "keep.go"), "b\n")
+	if err := os.Remove(filepath.Join(dir, "gone.txt")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := workspaceDiff(context.Background(), dir)
+	writeFile(t, filepath.Join(dir, "new file é.go"), "created line\n")
+
+	snap, err := collectReview(context.Background(), dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"tracked.go", "-old line", "+new line", "new file.go", "+created line", "includes existing"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("workspace diff missing %q: %s", want, got)
+	got := map[string]reviewFile{}
+	for _, f := range snap.files {
+		got[f.path] = f
+	}
+	for path, want := range map[string]struct {
+		status       byte
+		added, minus int
+	}{"tracked.go": {'M', 1, 1}, "gone.txt": {'D', 0, 1}, "sub/keep.go": {'M', 1, 1}, "new file é.go": {'A', 1, 0}} {
+		f, ok := got[path]
+		if !ok || f.status != want.status || f.added != want.added || f.deleted != want.minus {
+			t.Fatalf("%s = %+v (ok %v), want %+v; all %+v", path, f, ok, want, snap.files)
+		}
+	}
+	if !strings.Contains(got["tracked.go"].body, "+new line") {
+		t.Fatalf("patch body missing: %q", got["tracked.go"].body)
+	}
+
+	snap, err = collectReview(context.Background(), dir, "sub")
+	if err != nil || len(snap.files) != 1 || snap.files[0].path != "sub/keep.go" {
+		t.Fatalf("filtered review = %+v, %v", snap.files, err)
+	}
+}
+
+func TestCollectReviewWithoutCommits(t *testing.T) {
+	dir, git := gitRepo(t)
+	writeFile(t, filepath.Join(dir, "staged.go"), "x\n")
+	git("add", "staged.go")
+	snap, err := collectReview(context.Background(), dir, "")
+	if err != nil || len(snap.files) != 1 || snap.files[0].status != 'A' {
+		t.Fatalf("review in a repository without commits = %+v, %v", snap.files, err)
+	}
+}
+
+// Every change row has the same gutter, and wrapped text stays in the code
+// column, for tabs, carriage returns, wide runes and long lines.
+func TestReviewRowsStayAligned(t *testing.T) {
+	long := strings.Repeat("abcdefghij", 12)
+	patch := "diff --git a/w.go b/w.go\nindex 1..2 100644\n--- a/w.go\n+++ b/w.go\n" +
+		"@@ -98,4 +98,5 @@ func wide()\n" +
+		" \tif x {\r\n" +
+		"-\t\treturn \"旧い値\"\r\n" +
+		"+\t\treturn \"新しい値です\"\r\n" +
+		"+" + long + "\n" +
+		" \x1b[31mred\x1b[0m\t}\n" +
+		"-gone 漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字\n"
+	files := parseReviewDiff(patch)
+	if len(files) != 1 || files[0].added != 2 || files[0].deleted != 2 || files[0].maxLine != 102 {
+		t.Fatalf("parsed %+v", files)
+	}
+	const width = 48
+	rows, fileRows := renderReview(reviewSnapshot{files: files}, 0, width)
+	digits := reviewDigits(files)
+	gutter := regexp.MustCompile(`^(?:[ 0-9]{` + itoa(digits) + `} [ 0-9]{` + itoa(digits) + `} [ +\-] |\s{` + itoa(2*digits+4) + `})`)
+	start := fileRows[0] + 2 // summary row, then the hunk header
+	if !strings.Contains(ansi.Strip(rows[start-1]), "func wide()") {
+		t.Fatalf("hunk header row = %q", ansi.Strip(rows[start-1]))
+	}
+	changes := 0
+	for _, row := range rows[start:] {
+		plain := ansi.Strip(row)
+		if plain == "" {
+			continue
+		}
+		changes++
+		if w := ansi.StringWidth(plain); w > width {
+			t.Fatalf("row is %d cells, wider than %d: %q", w, width, plain)
+		}
+		if strings.ContainsAny(plain, "\t\r\x1b") {
+			t.Fatalf("row keeps a control character: %q", plain)
+		}
+		if !gutter.MatchString(plain) {
+			t.Fatalf("row does not start with a %d-digit gutter: %q", digits, plain)
+		}
+	}
+	if changes < 8 {
+		t.Fatalf("expected wrapped rows, got %d:\n%s", changes, ansi.Strip(strings.Join(rows, "\n")))
+	}
+	text := ansi.Strip(strings.Join(rows, "\n"))
+	for _, want := range []string{" 98  98   ", " 99     - ", "    99 + ", "        return"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in\n%s", want, text)
 		}
 	}
 }
 
-func TestWorkspaceDiffCanBeInspectedDuringTurn(t *testing.T) {
+func itoa(n int) string { return strconv.Itoa(n) }
+
+func reviewSnapshotOf(paths ...string) reviewSnapshot {
+	var snap reviewSnapshot
+	for _, p := range paths {
+		snap.files = append(snap.files, reviewFile{path: p, status: 'M', added: 1, deleted: 1, maxLine: 1,
+			body: "@@ -1 +1 @@\n-old " + p + "\n+new " + p + "\n"})
+	}
+	return snap
+}
+
+func TestReviewOpensDuringTurnAndKeepsDraft(t *testing.T) {
 	m := newTestAppModel(t)
-	m.Update(tea.WindowSizeMsg{Width: 40, Height: 24})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	m.sending = true
-	m.input.SetValue("/diff")
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if cmd == nil || !m.sending || m.turnInterrupted {
-		t.Fatal("/diff interrupted active turn or blocked Update")
+	m.input.SetValue("half-written draft")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF5})
+	if cmd == nil || m.review == nil || !m.sending || m.turnInterrupted {
+		t.Fatal("F5 did not open the review without touching the turn")
 	}
-	m.Update(diffSnapshotMsg{id: m.diffRequestID - 1, content: "stale"})
-	if m.inspection != nil {
-		t.Fatal("stale diff replaced view")
+	m.Update(reviewLoadedMsg{id: m.reviewRequest - 1, snap: reviewSnapshotOf("stale.go")})
+	if len(m.review.snap.files) != 0 {
+		t.Fatal("a stale comparison replaced the review")
 	}
-	m.Update(diffSnapshotMsg{id: m.diffRequestID, content: "diff --git a/file b/file\n+new line"})
-	if m.inspection == nil || !strings.Contains(m.inspection.content, "+new line") || !m.sending {
-		t.Fatal("workspace diff did not open as a live read-only snapshot")
+	m.Update(reviewLoadedMsg{id: m.reviewRequest, snap: reviewSnapshotOf("only.go")})
+	if m.review.selected != 0 {
+		t.Fatal("one changed file should open immediately")
 	}
-	m.handleInspectionKey(tea.KeyPressMsg{Code: tea.KeyEsc})
-	m.openWorkspaceDiff()
-	pendingID := m.diffRequestID
-	m.inspectTurn("changes")
-	m.Update(diffSnapshotMsg{id: pendingID, content: "outdated diff"})
-	if strings.Contains(m.inspection.content, "outdated diff") {
-		t.Fatal("in-flight diff replaced a newer inspection")
+	if x := m.reviewColumn(); x == 0 || m.viewport.Width() != x {
+		t.Fatalf("wide terminal should split: column %d, transcript %d", x, m.viewport.Width())
+	}
+	view := m.View().Content
+	for i, line := range strings.Split(view, "\n") {
+		if w := ansi.StringWidth(line); w > 140 {
+			t.Fatalf("line %d is %d cells wide", i, w)
+		}
+	}
+	if !strings.Contains(ansi.Strip(view), "new only.go") || !strings.Contains(ansi.Strip(view), "↔") {
+		t.Fatal("split view does not show the patch beside the conversation")
+	}
+	if handled, _ := m.handleReviewKey(tea.KeyPressMsg{Text: "!", Code: '!'}); handled || m.input.Value() != "half-written draft" {
+		t.Fatalf("typing should pass through the review to the composer (handled %v, draft %q)", handled, m.input.Value())
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.review != nil || !m.sending || m.turnInterrupted || m.viewport.Width() != 140 {
+		t.Fatal("esc should close the review first, without stopping the turn")
+	}
+}
+
+func TestReviewBrowsingAndLayoutKeys(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 40})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF5})
+	m.Update(reviewLoadedMsg{id: m.reviewRequest, snap: reviewSnapshotOf("a/one.go", "b/two.go", "c/three.go")})
+	r := m.review
+	if r.selected != reviewFilesOnly || m.reviewColumn() != 0 {
+		t.Fatalf("several files list first, full width below %d columns: selected %d column %d", reviewBeside, r.selected, m.reviewColumn())
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown, Mod: tea.ModAlt})
+	if r.selected != 0 {
+		t.Fatalf("alt+down selected %d", r.selected)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModAlt})
+	if r.selected != 2 {
+		t.Fatalf("alt+up should wrap to the last file, got %d", r.selected)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF4})
+	if r.selected != reviewAllFiles {
+		t.Fatal("F4 should expand every file")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF4})
+	if r.selected != reviewFilesOnly {
+		t.Fatal("F4 again should collapse to the file list")
+	}
+	// Click the second file's summary row, then click it again to collapse.
+	row := reviewChrome + r.fileRows[1] - r.offset
+	m.Update(tea.MouseClickMsg{X: 4, Y: row, Button: tea.MouseLeft})
+	if r.selected != 1 {
+		t.Fatalf("click selected %d", r.selected)
+	}
+	row = reviewChrome + r.fileRows[1] - r.offset
+	m.Update(tea.MouseClickMsg{X: 4, Y: row, Button: tea.MouseLeft})
+	if r.selected != reviewFilesOnly {
+		t.Fatal("second click should collapse the file")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF8})
+	if m.reviewColumn() == 0 {
+		t.Fatal("F8 should split a full-width review")
+	}
+	x := m.reviewColumn()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF6})
+	if m.reviewColumn() <= x {
+		t.Fatal("F6 should shrink the panel")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF8})
+	if m.reviewColumn() != 0 {
+		t.Fatal("F8 should return to full width")
+	}
+	m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	for _, r := range "three" {
+		m.Update(tea.KeyPressMsg{Text: string(r), Code: r})
+	}
+	if !r.finding || len(r.matches) == 0 || m.input.Value() != "" {
+		t.Fatalf("ctrl+f should search the panel: finding %v matches %d input %q", r.finding, len(r.matches), m.input.Value())
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if r.finding || m.review == nil {
+		t.Fatal("esc should end the search before closing the review")
+	}
+}
+
+func TestReviewFilterStaysInWorkspace(t *testing.T) {
+	root := t.TempDir()
+	for _, bad := range []string{"../x", filepath.Join(filepath.Dir(root), "elsewhere")} {
+		if _, err := reviewFilter(root, bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	if got, err := reviewFilter(root, filepath.Join(root, "internal", "tui")); err != nil || got != "internal/tui" {
+		t.Fatalf("absolute path inside the workspace = %q, %v", got, err)
+	}
+}
+
+func TestReviewHintOnceAfterChanges(t *testing.T) {
+	if turnChangedFiles(nil, nil) || !turnChangedFiles([]turnItem{{editApplied: true}}, nil) || !turnChangedFiles(nil, []string{"a"}) {
+		t.Fatal("turnChangedFiles")
+	}
+	for _, width := range []int{50, 70, 120} {
+		line := ansi.Strip(headerLineWith(width, "chronos-code", "/tmp/project", "feature/a-very-long-branch-name", "sess_0123456789abcdef", true))
+		if !strings.Contains(line, "Review") || ansi.StringWidth(line) > width {
+			t.Fatalf("width %d: review shortcut missing or line too wide: %q", width, line)
+		}
 	}
 }

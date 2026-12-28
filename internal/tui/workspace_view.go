@@ -43,6 +43,17 @@ func fitWorkspace(dir string, width int) string {
 
 // Keep checkout and session identity in the footer without synchronous Git calls.
 func headerLine(width int, agent, dir, branch, sid string) string {
+	return headerLineWith(width, agent, dir, branch, sid, false)
+}
+
+const (
+	reviewShortcut      = "Review changes F5"
+	reviewShortcutShort = "Review F5"
+)
+
+// headerLineWith adds the review shortcut beside the branch when the workspace
+// has changes. It takes room from the branch and path before it is dropped.
+func headerLineWith(width int, agent, dir, branch, sid string, review bool) string {
 	if width <= 0 {
 		return ""
 	}
@@ -69,10 +80,22 @@ func headerLine(width int, agent, dir, branch, sid string) string {
 		right = styleDim.Render(ansi.Truncate(identity, width/2, "…") + " ")
 	}
 	room := width - ansi.StringWidth(right)
+	label := ""
+	if review && room >= 24 {
+		label = "  ·  " + reviewShortcut
+		if room < 64 {
+			label = "  ·  " + reviewShortcutShort
+		}
+	}
 	if dir != "" && room >= 24 {
-		branch = ansi.Truncate(branch, max(6, room-ansi.StringWidth(prefix)-20), "…")
+		branch = ansi.Truncate(branch, max(6, room-ansi.StringWidth(prefix+label)-20), "…")
+	} else if label != "" {
+		branch = ansi.Truncate(branch, max(6, room-ansi.StringWidth(prefix+label)-2), "…")
 	}
 	left := styleDim.Render("  "+prefix) + styleAgentName.Render(branch)
+	if label != "" {
+		left += styleDim.Render("  ·  ") + styleReviewButton.Render(strings.TrimPrefix(label, "  ·  "))
+	}
 	if spare := room - ansi.StringWidth(left) - 6; spare >= 4 && dir != "" {
 		left += styleDim.Render("  ·  " + fitWorkspace(dir, spare))
 	}

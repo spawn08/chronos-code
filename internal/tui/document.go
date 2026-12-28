@@ -184,6 +184,12 @@ func (m *appModel) documentVisible() bool {
 }
 
 func (m *appModel) transcriptWidth() int {
+	if m.review != nil {
+		if x := m.reviewColumn(); x > 0 {
+			return x
+		}
+		return max(1, m.width)
+	}
 	if m.document != nil && m.width >= 90 {
 		return m.width - max(32, m.width/3) - 1
 	}

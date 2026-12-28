@@ -117,6 +117,27 @@ The transcript shows short tool previews. Press `Ctrl+O` to expand or collapse c
 | What did the agent try? | `/inspect` for the current or latest turn's text, tool arguments, results and errors. |
 | Which edits did it attempt this turn? | `/inspect changes` for captured edit calls and results, including attempts that failed. |
 | What's on disk now? | `/diff` for the Git diff against `HEAD`, including staged, unstaged and untracked changes, even ones you made before the task. |
+
+### Review changes
+
+Press **F5** or run `/diff` to open the review panel. It also works while the agent is
+working. Your draft stays in the input, and nothing is sent to the model. When the workspace
+has changes, **Review changes F5** in the footer opens the panel as well. The first turn that
+edits files shows the shortcut once. The panel compares the working tree, including staged,
+unstaged and untracked files, with `HEAD`. Add a file or folder to narrow it, for example
+`/diff internal/tui`.
+
+One changed file opens immediately. With several, you see a list with status and line
+counts. Click a row to expand its patch in place, then click it again to collapse it.
+**Alt+↑/↓** moves between files. **F4** switches between the file list and every patch.
+**F5** refreshes the comparison and keeps the selected file if it's still changed. The two
+number columns are the old and new line numbers. Tabs are expanded and long lines wrap
+inside the code column, so the line numbers stay aligned.
+
+On terminals at least 110 columns wide, the panel opens beside the conversation. Drag the
+**↔** divider, click **− / +**, or press **F6 / F7** to shrink or grow it. **F8** switches
+between full width and split view, and the split is remembered while the app is open.
+**Ctrl+F** searches the panel. **Esc** or **← back** closes it.
 | What context was available? | `/inspect context` for the latest context report, including source sizes, omissions and truncation. |
 | Is the task still running? | `/inspect operational` for task state, verification, remaining limits, specialists and changed paths. |
 

@@ -85,7 +85,7 @@ Commands:
   /session list      Search sessions; Enter resumes, Tab inspects metadata
   /inspect [context|changes|operational]
                      Browse full tool inputs/results and captured edits; Esc closes
-  /diff              Inspect current workspace diff (tracked and untracked)
+  /diff [path]       Review workspace changes beside the chat (tracked and untracked)
   /bg <command>      Start a workspace command in the background
   /jobs              List session shells and active subagents, even while busy
   /jobs output <id>  Preview shell output or collect a background report
@@ -135,6 +135,9 @@ Commands:
 Keys:
   Inspection         up/down/pgup/pgdown scroll; left/right select; ctrl+y copy
   esc                Return to live output, close a dialog, or interrupt a running turn
+  F5                 Review changes; again to refresh (works mid-turn, keeps your draft)
+  Review panel       click a file to expand; alt+↑/↓ files; F4 files/all; ctrl+f find
+                     F6/F7 shrink/grow, F8 full width or split, drag the ↔ divider, esc close
   ctrl+p             Search commands by name or description; Tab edits before running
   enter              Send; while running, add to the running task
   Local controls     /copy, /mouse, /help, /perf and /quit run immediately
