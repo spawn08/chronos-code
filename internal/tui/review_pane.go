@@ -256,7 +256,7 @@ func (r *reviewPane) scroll(delta, height int) {
 
 // selectFile reuses the comparison on screen: browsing never runs Git again.
 func (r *reviewPane) selectFile(index, height int) {
-	if index >= len(r.snap.files) || index < reviewAllFiles {
+	if r.snap.noWorktree || index >= len(r.snap.files) || index < reviewAllFiles {
 		return
 	}
 	if index != r.selected {
@@ -469,6 +469,9 @@ func (r *reviewPane) toolbar(width int) string {
 			count = "type to find"
 		}
 		return ansi.Truncate(styleHeader.Render("Find ")+r.query+"▏  "+styleDim.Render(count+" · enter next · ↑ previous · esc"), width, "…")
+	}
+	if r.snap.noWorktree {
+		return styleDim.Render(ansi.Truncate("F5 refresh", width, "…"))
 	}
 	var b strings.Builder
 	for i, label := range reviewToolbar {

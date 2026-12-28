@@ -28,9 +28,10 @@ type reviewFile struct {
 }
 
 type reviewSnapshot struct {
-	files     []reviewFile
-	filter    string
-	truncated bool
+	files      []reviewFile
+	filter     string
+	truncated  bool
+	noWorktree bool
 }
 
 const (
@@ -70,12 +71,13 @@ func emptyTree(ctx context.Context, dir string) (string, error) {
 func collectReview(ctx context.Context, dir, filter string) (reviewSnapshot, error) {
 	snap := reviewSnapshot{filter: filter}
 	// Only a worktree can have an unborn HEAD that we can review.
-	var worktree diffOutput
-	if err := runGitDiff(ctx, dir, &worktree, "rev-parse", "--is-inside-work-tree"); err != nil {
-		return snap, fmt.Errorf("workspace changes require a Git worktree: %w", err)
+	worktree, err := reviewWorktree(ctx, dir)
+	if err != nil {
+		return snap, err
 	}
-	if strings.TrimSpace(worktree.text.String()) != "true" {
-		return snap, fmt.Errorf("workspace changes require a Git worktree")
+	if !worktree {
+		snap.noWorktree = true
+		return snap, nil
 	}
 	base := "HEAD"
 	verify := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "-q", "HEAD^{commit}")
@@ -331,6 +333,10 @@ type reviewAnchor struct{ file, line int }
 // file's summary line, which is also what a click on that row toggles.
 func renderReview(snap reviewSnapshot, selected, width int) (rows []string, fileRows []int, anchors []reviewAnchor) {
 	width = max(1, width)
+	if snap.noWorktree {
+		message := "Nothing to compare.\nOpen Chronos Code in a Git working tree to review changes."
+		return strings.Split(wrapText(styleDim.Render(message), width), "\n"), nil, nil
+	}
 	added, deleted := 0, 0
 	for _, f := range snap.files {
 		added += f.added
