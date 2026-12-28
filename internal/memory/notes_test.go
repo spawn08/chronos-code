@@ -17,7 +17,7 @@ func TestNoteRevisionsAndPartitions(t *testing.T) {
 	o := layerTestOptions()
 	for rev := int64(0); rev < 5; rev++ {
 		for _, scope := range []Scope{ScopeUser, ScopeProject} {
-			n := Note{scope, rev, fmt.Sprintf("- %s %d", scope, rev+1)}
+			n := Note{Scope: scope, Revision: rev, Markdown: fmt.Sprintf("- %s %d", scope, rev+1)}
 			if err := s.WriteNote(ctx, o, n); err != nil {
 				t.Fatal(err)
 			}
@@ -41,7 +41,7 @@ func TestNoteRevisionsAndPartitions(t *testing.T) {
 		}
 		n, err = s.ReadNote(tc.ctx, tc.o, tc.scope, 2)
 		if tc.want == 0 {
-			if err == nil || n.Markdown != "" || s.WriteNote(tc.ctx, tc.o, Note{tc.scope, 5, "overwrite"}) == nil {
+			if err == nil || n.Markdown != "" || s.WriteNote(tc.ctx, tc.o, Note{Scope: tc.scope, Revision: 5, Markdown: "overwrite"}) == nil {
 				t.Fatal("cross-partition backup or overwrite")
 			}
 		} else if err != nil || n.Markdown != "- "+string(tc.scope)+" 2" {
@@ -51,7 +51,7 @@ func TestNoteRevisionsAndPartitions(t *testing.T) {
 	if _, err := s.ReadNote(ctx, o, ScopeUser, 1); err == nil {
 		t.Fatal("older than three backups retained")
 	}
-	if err := s.WriteNote(ctx, o, Note{ScopeUser, 5, ""}); err != nil {
+	if err := s.WriteNote(ctx, o, Note{Scope: ScopeUser, Revision: 5, Markdown: ""}); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.ReadNote(ctx, o, ScopeUser, 0)
@@ -73,7 +73,9 @@ func TestNoteConcurrentCompareAndSwap(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		go func() { results <- s.WriteNote(ctx, layerTestOptions(), Note{ScopeProject, 0, fmt.Sprint(i)}) }()
+		go func() {
+			results <- s.WriteNote(ctx, layerTestOptions(), Note{Scope: ScopeProject, Revision: 0, Markdown: fmt.Sprint(i)})
+		}()
 	}
 	first, second := <-results, <-results
 	if (first == nil) == (second == nil) || !strings.Contains(fmt.Sprint(first, second), "conflict") {
@@ -85,22 +87,22 @@ func TestNoteBoundsAndEffects(t *testing.T) {
 	s := openTestLayerStore(t)
 	o := layerTestOptions()
 	for _, text := range []string{strings.Repeat("界", MaxNoteBytes/3+1), strings.Repeat("x\n", 41), "\xff", "\x00", "\x1b[0m", "\u202e", "- password=not-a-real-password", "Bearer sample", "sk-" + strings.Repeat("z", 40)} {
-		if err := s.WriteNote(t.Context(), o, Note{ScopeUser, 0, text}); err == nil || strings.Contains(err.Error(), text) {
+		if err := s.WriteNote(t.Context(), o, Note{Scope: ScopeUser, Revision: 0, Markdown: text}); err == nil || strings.Contains(err.Error(), text) {
 			t.Fatalf("accepted or echoed unsafe note: %v", err)
 		}
 	}
 	for _, scope := range []Scope{ScopeOrganization, ScopeTenant, "../user", ""} {
-		if err := s.WriteNote(t.Context(), o, Note{scope, 0, "no"}); err == nil {
+		if err := s.WriteNote(t.Context(), o, Note{Scope: scope, Revision: 0, Markdown: "no"}); err == nil {
 			t.Fatalf("accepted scope %q", scope)
 		}
 	}
-	if err := s.WriteNote(tool.WithEffectGrant(t.Context(), tool.EffectRead), o, Note{ScopeUser, 0, "no"}); err == nil {
+	if err := s.WriteNote(tool.WithEffectGrant(t.Context(), tool.EffectRead), o, Note{Scope: ScopeUser, Revision: 0, Markdown: "no"}); err == nil {
 		t.Fatal("read-only grant allowed write")
 	}
 	if _, err := s.ReadNote(tool.WithEffectGrant(t.Context()), o, ScopeUser, 0); err == nil {
 		t.Fatal("empty grant allowed read")
 	}
-	if err := s.WriteNote(t.Context(), o, Note{ScopeUser, 0, strings.Repeat("界", MaxNoteBytes/3)}); err != nil {
+	if err := s.WriteNote(t.Context(), o, Note{Scope: ScopeUser, Revision: 0, Markdown: strings.Repeat("界", MaxNoteBytes/3)}); err != nil {
 		t.Fatal(err)
 	}
 }

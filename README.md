@@ -26,7 +26,8 @@ Chronos Code is built on the [Chronos](https://github.com/spawn08/chronos) frame
 | **Code navigation** | Use a multi-language code graph to find symbols, callers, and relationships across repositories. |
 | **Workspace review** | Open a file or inspect Git changes in a resizable panel beside the conversation. |
 | **Agents and skills** | Start with embedded defaults, then configure agents, skills, routing, and guardrails in YAML. |
-| **Sessions and jobs** | Resume a conversation, inspect background jobs, and steer a running task. |
+| **Sessions and jobs** | Resume or search earlier conversations, inspect background jobs, and steer a running task. |
+| **Durable notes** | Keep editable `MEMORY.md` notes per user and project, with backups. See [memory and sessions](docs/docs/memory-and-sessions.md). |
 | **Permissions and costs** | Review tool approvals, set a spending cap, and inspect usage. Project config cannot override the embedded security floor. |
 
 ## Install

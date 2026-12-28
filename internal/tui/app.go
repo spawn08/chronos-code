@@ -2890,15 +2890,18 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 			}
 			var b strings.Builder
 			for _, n := range notes {
-				fmt.Fprintf(&b, "%s  ·  revision %d\n", strings.ToUpper(string(n.Scope)), n.Revision)
+				fmt.Fprintf(&b, "%s  ·  %s\n", strings.ToUpper(string(n.Scope)), n.Path)
 				if n.Markdown == "" {
 					b.WriteString("No saved notes.")
 				} else {
 					b.WriteString(n.Markdown)
 				}
+				if len(n.Files) > 1 {
+					fmt.Fprintf(&b, "\nFiles: %s", strings.Join(n.Files, ", "))
+				}
 				b.WriteString("\n\n")
 			}
-			b.WriteString("Ask the agent to remember, update or remove a note. /memory legacy lists older records.")
+			b.WriteString("Ask the agent to remember, update or remove a note, or edit the files yourself; earlier versions are in .backups. /memory legacy lists older records.")
 			m.openInspection("Saved memory", b.String())
 			return m, nil
 		}

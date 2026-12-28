@@ -19,6 +19,10 @@ type Note struct {
 	Scope    Scope  `json:"scope"`
 	Revision int64  `json:"revision"`
 	Markdown string `json:"markdown"`
+	// Path and Files describe a file-backed note: its MEMORY.md and the
+	// other note files in the same directory.
+	Path  string   `json:"path,omitempty"`
+	Files []string `json:"files,omitempty"`
 }
 
 const (

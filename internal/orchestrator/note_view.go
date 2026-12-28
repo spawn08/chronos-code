@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/spawn08/chronos-code/internal/memory"
 	"github.com/spawn08/chronos/engine/tool"
@@ -23,12 +24,18 @@ func (o *Orchestrator) CurrentNotes(ctx context.Context) ([]memory.Note, error) 
 		return nil, fmt.Errorf("memory read disabled")
 	}
 	var notes []memory.Note
+	user, project := o.runtimeMemory.noteDirs(ctx, a)
 	for _, scope := range []memory.Scope{memory.ScopeUser, memory.ScopeProject} {
-		n, err := o.runtimeMemory.readNote(ctx, a, scope, 0)
+		dir := user
+		if scope == memory.ScopeProject {
+			dir = project
+		}
+		o.runtimeMemory.importNote(ctx, a, scope, dir)
+		path, text, err := memory.ReadMemoryFile(dir, memory.MemoryIndex)
 		if err != nil {
 			return nil, fmt.Errorf("load %s notes: %w", scope, err)
 		}
-		notes = append(notes, n)
+		notes = append(notes, memory.Note{Scope: scope, Markdown: strings.TrimSpace(text), Path: path, Files: memory.MemoryFileNames(dir)})
 	}
 	return notes, nil
 }
