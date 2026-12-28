@@ -27,30 +27,35 @@ PARSER_TAGS := grammar_subset $(addprefix grammar_subset_,$(GRAMMARS))
 GRAMMAR_TAGS := lsp $(PARSER_TAGS)
 CORE_TAGS := core $(PARSER_TAGS)
 
-SIZE_LIMIT  := 58720256
+SIZE_LIMIT  := 52428800
 
 .PHONY: build build-core build-slim build-full build-release grammar-tags release-compiler-flags test lint size-check size-check-core fmt vet tidy clean install install-core eval eval-edges eval-tasks-validate eval-fixture eval-live eval-runtime-test bench-index
 
 build: build-full
 
-build-full:
-	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=$(CGO_ENABLED) go build $(CLI_FLAGS) -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY) ./cmd/chronos-code
+# Run the generator on the host even for cross-builds. The overlay and all
+# generated files are private to this invocation; plain go builds still work.
+define packed-go
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	GOOS= GOARCH= go run ./scripts/packvocab "$$tmp"; \
+	$(1) -overlay="$$tmp/overlay.json" $(2)
+endef
 
-build-core:
-	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 go build $(CLI_FLAGS) -tags "$(CORE_TAGS)" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-core ./cmd/chronos-code
+TAGS := $(GRAMMAR_TAGS)
+SUFFIX :=
+TARGET :=
+BUILD_FLAGS = $(CLI_FLAGS) -tags "$(TAGS)" -ldflags "$(LDFLAGS)" -trimpath $(VCS_FLAGS)
 
+build-core: TAGS := $(CORE_TAGS)
+build-core: SUFFIX := -core
 # Opt-in Go-focused build: keep the native Go indexer, skip packaged parsers.
-build-slim:
+build-slim: TAGS := core slim
+build-slim: SUFFIX := -slim
+build-release: TARGET := GOOS=linux GOARCH=amd64
+build-core build-slim build-release: CGO_ENABLED := 0
+build-full build-core build-slim build-release:
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 go build $(CLI_FLAGS) -tags "core slim" -ldflags "$(LDFLAGS)" -trimpath -o $(BIN_DIR)/$(BINARY)-slim ./cmd/chronos-code
-
-build-release:
-	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(CLI_FLAGS) -tags "$(GRAMMAR_TAGS)" -trimpath \
-		-ldflags="-s -w -X '$(MODULE)/internal/cli.Version=$(VERSION)' -X '$(MODULE)/internal/cli.Commit=$(COMMIT)' -X '$(MODULE)/internal/cli.BuildDate=$(BUILD_DATE)'" \
-		-o $(BIN_DIR)/$(BINARY) ./cmd/chronos-code
+	$(call packed-go,CGO_ENABLED=$(CGO_ENABLED) $(TARGET) go build,$(BUILD_FLAGS) -o $(BIN_DIR)/$(BINARY)$(SUFFIX) ./cmd/chronos-code)
 
 grammar-tags:
 	@echo $(GRAMMAR_TAGS)
@@ -63,12 +68,12 @@ lint:
 
 size-check: build-release
 	@SIZE=$$(stat -f%z $(BIN_DIR)/$(BINARY) 2>/dev/null || stat -c%s $(BIN_DIR)/$(BINARY)); \
-	echo "Binary size: $$SIZE bytes ($$(( SIZE / 1048576 )) MB)"; \
+	echo "Binary size: $$SIZE bytes ($$(( SIZE / 1048576 )) MiB)"; \
 	if [ "$$SIZE" -gt "$(SIZE_LIMIT)" ]; then \
 		echo "FAIL: binary exceeds $(SIZE_LIMIT) bytes"; exit 1; \
 	fi; \
 	if [ "$$SIZE" -gt 31457280 ]; then \
-		echo "WARN: binary exceeds 30 MB target ($(SIZE_LIMIT) byte gate active)"; \
+		echo "WARN: binary exceeds 30 MiB target ($(SIZE_LIMIT) byte gate active)"; \
 	fi
 
 size-check-core: build-core
@@ -77,7 +82,7 @@ size-check-core: build-core
 	test "$$SIZE" -le "$(SIZE_LIMIT)"
 
 test:
-	go test -tags "$(GRAMMAR_TAGS)" ./... -race -count=1
+	$(call packed-go,go test,-tags "$(GRAMMAR_TAGS)" -race -count=1 ./...)
 
 # eval runs the token-efficiency eval suite (PRD P3-006) against the
 # checked-in baseline (benchmark/eval/baseline.json) and fails if any task's
@@ -137,7 +142,7 @@ clean:
 	rm -rf $(BIN_DIR)
 
 install:
-	CGO_ENABLED=$(CGO_ENABLED) go install -tags "$(GRAMMAR_TAGS)" -ldflags "$(LDFLAGS)" -trimpath ./cmd/chronos-code
+	$(call packed-go,CGO_ENABLED=$(CGO_ENABLED) go install,$(BUILD_FLAGS) ./cmd/chronos-code)
 
 install-core: build-core
 	@dest="$$(go env GOBIN)"; \

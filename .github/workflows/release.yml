@@ -99,17 +99,11 @@ jobs:
         run: |
           # PR refs (e.g. 3/merge) and branch names can contain path separators.
           VERSION="${GITHUB_REF_NAME:-pr}"
-          VERSION="${VERSION//\//-}"
+          VERSION="${VERSION//[^a-zA-Z0-9._+-]/-}"
           echo "BUILD_VERSION=${VERSION}" >> "$GITHUB_ENV"
-          COMMIT="$(git rev-parse --short HEAD)"
-          BUILD_DATE="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-          MODULE="github.com/spawn08/chronos-code"
-          LDFLAGS="-s -w -X '${MODULE}/internal/cli.Version=${VERSION}' -X '${MODULE}/internal/cli.Commit=${COMMIT}' -X '${MODULE}/internal/cli.BuildDate=${BUILD_DATE}'"
           BINARY="chronos-code"
           if [ "${{ matrix.goos }}" = "windows" ]; then BINARY="${BINARY}.exe"; fi
-          TAGS="$(make -s grammar-tags)"
-          read -ra COMPILER_FLAGS <<< "$(make -s release-compiler-flags)"
-          go build "${COMPILER_FLAGS[@]}" -tags "${TAGS}" -ldflags "${LDFLAGS}" -trimpath -buildvcs=true -o "${BINARY}" ./cmd/chronos-code
+          make build-full BIN_DIR=. BINARY="$BINARY" VERSION="$VERSION" VCS_FLAGS=-buildvcs=true
       - name: Generate SPDX SBOM
         uses: anchore/sbom-action@v0.17.0
         with:
