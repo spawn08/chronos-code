@@ -262,7 +262,7 @@ fast if waiting would deadlock an ancestor.
 The standard and core builds are pure Go and include the same parsers.
 `make build-core` writes a separate `chronos-code-core` binary without the
 eval commands or LSP tools. `make size-check`
-and `make size-check-core` enforce 56 MiB. CI reads the Go toolchain version
+and `make size-check-core` enforce 47 MiB. CI reads the Go toolchain version
 from `go.mod`.
 
 The offline eval now validates actual requested source or reconstructible

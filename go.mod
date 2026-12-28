@@ -15,9 +15,11 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/odvcencio/gotreesitter v0.55.0
 	github.com/spawn08/chronos v0.0.0-00010101000000-000000000000
+	github.com/tiktoken-go/tokenizer v0.7.0
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/net v0.63.0
 	golang.org/x/oauth2 v0.27.0
+	golang.org/x/sys v0.50.0
 	golang.org/x/tools v0.53.0
 	google.golang.org/protobuf v1.36.5
 	gopkg.in/yaml.v3 v3.0.1
@@ -80,14 +82,12 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/spf13/pflag v1.0.6 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
-	github.com/tiktoken-go/tokenizer v0.7.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.9.0 // indirect
