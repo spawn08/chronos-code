@@ -74,9 +74,15 @@ See the [user guide](docs/memory-and-sessions.md) for independent opt-ins.
 Each user message and reply is appended to the project's `sessions.db` as it
 happens, so a conversation survives a closed or crashed terminal. A new session
 does not load old conversations into context. Instead, `search_sessions(query)`
-lists earlier sessions of the project and tenant, newest first, with their first
-request and up to three matching messages; a matching request includes the start
-of its reply. `read_history(session_id)` reads one session. Both are read-only.
+lists earlier sessions newest first, from every project under the data home,
+with their project folder, first request and up to three matching messages; a
+matching request includes the start of its reply. `read_history(session_id)`
+reads one: tool results too for this project, user messages and replies for
+another. Other projects' databases are opened query-only, newest first, and the
+search stops once older databases cannot hold newer sessions.
+
+Set `session.history_scope: project` to search only the current project.
+`chronos-code serve` and requests of another tenant always stay in the project.
 
 ### Optional layered memory
 

@@ -61,14 +61,18 @@ import (
 )
 
 type Orchestrator struct {
-	agents     map[string]*agent.Agent
-	order      []string
-	active     string
-	primary    string
-	store      storage.Storage
-	cfg        *config.Config
-	graphStore graph.Backend
-	graphScope *graph.IndexScope
+	agents map[string]*agent.Agent
+	// historyProjectOnly keeps earlier-session reads to this project;
+	// historyHints maps a session found in another project to its database.
+	historyProjectOnly atomic.Bool
+	historyHints       sync.Map
+	order              []string
+	active             string
+	primary            string
+	store              storage.Storage
+	cfg                *config.Config
+	graphStore         graph.Backend
+	graphScope         *graph.IndexScope
 
 	sessionMgr           *session.Manager
 	sessions             map[string]string // agentID -> current sessionID

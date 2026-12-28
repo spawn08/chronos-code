@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/spawn08/chronos/storage"
+	"github.com/spawn08/chronos/storage/adapters/sqlite"
 )
 
 func seedSession(t *testing.T, o *Orchestrator, ctx context.Context, id, status string, created time.Time, messages ...string) {
@@ -93,5 +96,85 @@ func TestSessionSearchTerms(t *testing.T) {
 	}
 	if got := sessionExcerpt("äöü "+strings.Repeat("x", 900)+" target", strings.ToLower("äöü "+strings.Repeat("x", 900)+" target"), []string{"target"}); !strings.Contains(got, "target") || !strings.HasPrefix(got, "…") {
 		t.Fatalf("excerpt %q", got)
+	}
+}
+
+// otherProject writes a session into another project's database under the
+// data home, as a session started from a different folder would.
+func otherProject(t *testing.T, name, root string, tenant string, created time.Time, id string, messages ...string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("CHRONOS_CODE_DATA_HOME"), "projects", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "project.json"), []byte(`{"id":"`+name+`","root":"`+root+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.New(filepath.Join(dir, "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := storage.WithTenant(t.Context(), tenant)
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateSession(ctx, &storage.Session{ID: id, AgentID: "chronos-code", Status: "running", CreatedAt: created, UpdatedAt: created}); err != nil {
+		t.Fatal(err)
+	}
+	for i, text := range messages {
+		role := []string{"user", "assistant"}[i%2]
+		if err := store.AppendEvent(ctx, &storage.Event{ID: fmt.Sprintf("%s-%d", id, i), SessionID: id, SeqNum: int64(i + 1), Type: "chat_message",
+			Payload: map[string]any{"role": role, "content": text}, CreatedAt: created}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A tool result is not part of the conversation shown across projects.
+	if err := store.AppendEvent(ctx, &storage.Event{ID: id + "-tool", SessionID: id, SeqNum: int64(len(messages) + 1), Type: "chat_message",
+		Payload: map[string]any{"role": "tool", "content": "secret tool output"}, CreatedAt: created}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchSessionsAcrossProjects(t *testing.T) {
+	o := newLayerTestOrchestrator(t, managedTestConfig(t))
+	ctx := storage.WithSession(t.Context(), "current")
+	base := time.Now().Add(-time.Hour)
+	otherProject(t, "home-folder-1", "/Users/me", storage.DefaultTenant, base, "sess_home", "List 3 jazz songs", "1. So What\n2. Take Five\n3. Blue Monk")
+	otherProject(t, "shared-2", "/srv/shared", "tenant-b", base, "sess_tenant_b", "Which jazz songs?", "Private")
+	if err := os.WriteFile(filepath.Join(os.Getenv("CHRONOS_CODE_DATA_HOME"), "projects", "broken"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := searchResult(t, o, ctx, map[string]any{"query": "jazz songs"})
+	sessions := out["sessions"].([]any)
+	if len(sessions) != 1 || out["scope"] != "all projects" {
+		t.Fatalf("want the other project's session: %v", out)
+	}
+	hit := sessions[0].(map[string]any)
+	if hit["session_id"] != "sess_home" || hit["project"] != "/Users/me" || !strings.Contains(fmt.Sprint(hit), "Take Five") || hit["this_project"] != nil {
+		t.Fatalf("bad hit: %v", hit)
+	}
+	got, err := o.ExecuteTool(ctx, "read_history", map[string]any{"session_id": "sess_home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := fmt.Sprint(got)
+	if !strings.Contains(text, "Blue Monk") || !strings.Contains(text, "/Users/me") || strings.Contains(text, "secret tool output") {
+		t.Fatalf("read_history across projects: %s", text)
+	}
+	if _, err := o.ExecuteTool(ctx, "read_history", map[string]any{"session_id": "sess_tenant_b"}); err == nil {
+		t.Fatal("read another tenant's session")
+	}
+	if _, err := o.ExecuteTool(storage.WithTenant(ctx, "tenant-b"), "read_history", map[string]any{"session_id": "sess_home"}); err == nil {
+		t.Fatal("tenant request read local sessions of other projects")
+	}
+
+	o.SetProjectHistoryOnly()
+	if out := searchResult(t, o, ctx, map[string]any{"query": "jazz songs"}); len(out["sessions"].([]any)) != 0 || out["scope"] != "this project" {
+		t.Fatalf("server searched other projects: %v", out)
+	}
+	if _, err := o.ExecuteTool(ctx, "read_history", map[string]any{"session_id": "sess_home"}); err == nil {
+		t.Fatal("server read another project")
 	}
 }

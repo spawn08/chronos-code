@@ -30,7 +30,7 @@ Each session starts with both MEMORY.md files. The agent keeps MEMORY.md short (
 
 ### Ask about an earlier conversation
 
-Every message and reply is saved as it happens, so a conversation survives closing or a crash of the terminal. A new session starts empty, but when you refer to an earlier conversation (“the songs you listed yesterday”), the agent finds it with `search_sessions` and reads it with `read_history`. To continue a conversation instead, use `/session list` or `/resume`.
+Every message and reply is saved as it happens, so a conversation survives closing or a crash of the terminal. A new session starts empty, but when you refer to an earlier conversation (“the songs you listed yesterday”), the agent finds it with `search_sessions` and reads it with `read_history`, even if that conversation happened in another folder. Set `session.history_scope: project` to keep the search to the current project; the team server always does. To continue a conversation instead, use `/session list` or `/resume`.
 
 ### What to keep
 
@@ -88,6 +88,7 @@ memory:
 session:
   auto_resume: false             # start with a new conversation
   recall_prior_summaries: false  # don't look up other session summaries
+  history_scope: all             # earlier sessions the agent can search: all or project
 learning:
   enabled: false                 # don't collect new learning telemetry
 ```

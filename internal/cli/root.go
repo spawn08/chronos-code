@@ -2092,6 +2092,8 @@ func runServe() error {
 	if err != nil {
 		return err
 	}
+	// API clients must not read sessions of other projects on the host.
+	orch.SetProjectHistoryOnly()
 	defer orch.Close()
 
 	serverDefaults := appCfg.Server

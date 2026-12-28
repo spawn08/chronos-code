@@ -64,6 +64,9 @@ session:
   cost_notice_usd: 25
   auto_resume: false
   recall_prior_summaries: false
+  # Earlier sessions the agent can search and read: all projects on this
+  # machine, or only the current one. The team server always uses project.
+  history_scope: all
   max_history_turns: 0
 
 # Each zero limit independently disables that constraint. Periodic cleanup is
