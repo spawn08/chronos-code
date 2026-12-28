@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -581,18 +580,3 @@ func appendReviewChange(rows []string, limit, width, digits, old, next int, line
 
 // lipglossPlain renders context lines in the terminal's own foreground.
 var lipglossPlain = lipgloss.NewStyle()
-
-// reviewPlainPatch is the selected file's patch (or all of them) for copying.
-func reviewPlainPatch(snap reviewSnapshot, selected int) string {
-	var b bytes.Buffer
-	for i, f := range snap.files {
-		if selected >= 0 && i != selected {
-			continue
-		}
-		fmt.Fprintf(&b, "%c %s\n%s", f.status, f.path, f.body)
-		if !strings.HasSuffix(f.body, "\n") {
-			b.WriteByte('\n')
-		}
-	}
-	return b.String()
-}
