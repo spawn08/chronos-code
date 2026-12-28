@@ -24,10 +24,12 @@ CGO_ENABLED ?= 0
 # of its ~200 grammars (about 18 MiB instead of 5 MiB); the build still works.
 GRAMMARS := bash c cpp c_sharp dart java javascript kotlin objc php python ruby rust scala swift tsx typescript
 PARSER_TAGS := grammar_subset $(addprefix grammar_subset_,$(GRAMMARS))
-GRAMMAR_TAGS := lsp $(PARSER_TAGS)
-CORE_TAGS := core $(PARSER_TAGS)
+# Match the SDK driver to the orchestrator's existing opt-in Postgres backend.
+STORAGE_TAG := $(if $(filter 1,$(POSTGRES)),postgres,chronos_no_postgres)
+GRAMMAR_TAGS := lsp $(PARSER_TAGS) $(STORAGE_TAG)
+CORE_TAGS := core $(PARSER_TAGS) $(STORAGE_TAG)
 
-SIZE_LIMIT  := 52428800
+SIZE_LIMIT  := 49283072
 
 .PHONY: build build-core build-slim build-full build-release grammar-tags release-compiler-flags test lint size-check size-check-core fmt vet tidy clean install install-core eval eval-edges eval-tasks-validate eval-fixture eval-live eval-runtime-test bench-index
 
@@ -49,7 +51,7 @@ BUILD_FLAGS = $(CLI_FLAGS) -tags "$(TAGS)" -ldflags "$(LDFLAGS)" -trimpath $(VCS
 build-core: TAGS := $(CORE_TAGS)
 build-core: SUFFIX := -core
 # Opt-in Go-focused build: keep the native Go indexer, skip packaged parsers.
-build-slim: TAGS := core slim
+build-slim: TAGS := core slim $(STORAGE_TAG)
 build-slim: SUFFIX := -slim
 build-release: TARGET := GOOS=linux GOARCH=amd64
 build-core build-slim build-release: CGO_ENABLED := 0

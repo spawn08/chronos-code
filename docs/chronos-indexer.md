@@ -832,8 +832,9 @@ Binary size (linux/amd64, stripped, release flags): 40.9 MB before, 52.9 MB
 after. The tree-sitter parser core with the grammars' scanners is about
 7.5 MB, the 17 grammar blobs with the runtime wrapper about 4.8 MB and the query engine 0.5 MB. The
 size gates were initially 56 MiB (release and core); the cgo full-build gate went
-with M11. Packing all four tokenizer vocabularies later brought the release
-and core limits down to 50 MiB without removing any encodings. See the
+with M11. Packing all four tokenizer vocabularies and excluding the unused Postgres
+driver brought the release and core limits down to 47 MiB without removing
+any encodings. See the
 [release inputs](../release/README.md) for the build method.
 
 The edit path and fresh build are unchanged on this repository, whose only

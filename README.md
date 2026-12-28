@@ -87,7 +87,7 @@ make build
 make test
 ```
 
-The standard build includes packaged syntax parsers and LSP tools. `make build-core` omits LSP; `make build-slim` also omits the packaged syntax parsers. See [release inputs](release/README.md) for build provenance and [CI](.github/workflows/ci.yml) for the project checks.
+The standard build includes packaged syntax parsers and LSP tools. `make build-core` omits LSP; `make build-slim` also omits the packaged syntax parsers. For the optional PostgreSQL storage backend, use `make build POSTGRES=1`. See [release inputs](release/README.md) for build provenance and [CI](.github/workflows/ci.yml) for the project checks.
 
 ## Documentation
 
