@@ -121,7 +121,8 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 		},
 	}
 	a.Tools.Register(read)
-	guidance := "After compaction use read_history or list_artifacts/read_artifact. Re-read missing source even when unchanged."
+	guidance := "After compaction use read_history or list_artifacts/read_artifact. Re-read missing source even when unchanged. " + sessionHistoryGuidance
+	o.installSessionSearch(a)
 	if _, ok := a.Storage.(storage.SessionFileStore); ok && o.leanContext() {
 		a.Tools.Register(contextTool(a.Storage))
 		guidance += " On long tasks use manage_context to preview, trim or restore old outputs. Trim only when saved context justifies rewriting the cached prefix."
@@ -263,7 +264,7 @@ func wrapArtifactResults(a *agent.Agent) {
 		return
 	}
 	for _, def := range a.Tools.List() {
-		if def.Handler == nil || strings.Contains(def.Name, "artifact") || def.Name == "read_history" || def.Name == "read_stored_result" || def.Name == "call_tool" {
+		if def.Handler == nil || strings.Contains(def.Name, "artifact") || def.Name == "read_history" || def.Name == searchSessionsName || def.Name == "read_stored_result" || def.Name == "call_tool" {
 			continue
 		}
 		wrapped := *def

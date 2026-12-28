@@ -682,10 +682,13 @@ type SecurityConfig struct {
 }
 
 type MemoryConfig struct {
-	AgentManaged bool   `yaml:"agent_managed,omitempty"`
-	Enabled      bool   `yaml:"enabled,omitempty"`
-	Backend      string `yaml:"backend,omitempty"`
-	AutoExtract  bool   `yaml:"auto_extract,omitempty"`
+	AgentManaged bool `yaml:"agent_managed,omitempty"`
+	// ConfirmWrites asks before each memory_write. Off by default: the notes
+	// are the agent's own files under the data directory, with backups.
+	ConfirmWrites bool   `yaml:"confirm_writes,omitempty"`
+	Enabled       bool   `yaml:"enabled,omitempty"`
+	Backend       string `yaml:"backend,omitempty"`
+	AutoExtract   bool   `yaml:"auto_extract,omitempty"`
 
 	LayeredEnabled  *bool  `yaml:"layered_enabled,omitempty"`
 	SemanticEnabled *bool  `yaml:"semantic_enabled,omitempty"`

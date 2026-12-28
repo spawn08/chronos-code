@@ -30,8 +30,11 @@ tools:
 memory:
   enabled: true
   backend: "yaml"
-  # Curated Markdown notes; no automatic task history or keyword recall.
+  # Model-kept Markdown notes in memory/user and memory/projects/<name>-<hash>
+  # under the data directory; MEMORY.md is shown at the start of each session.
   agent_managed: true
+  # Ask before each memory_write (earlier versions are always kept in .backups).
+  confirm_writes: false
   layered_enabled: false
   auto_extract: false
 

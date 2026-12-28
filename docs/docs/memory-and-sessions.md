@@ -11,20 +11,28 @@ Resume a **session** to continue a conversation. Save a **note** for a fact you'
 |---|---|---|
 | “Use this fixture for today's bug.” | Message or `@` file mention | This conversation, subject to context limits |
 | “Continue yesterday's fix.” | `/session list` and select the conversation | Until deleted or cleaned up |
+| “What did you suggest last time?” | Just ask; the agent searches earlier sessions | Until the session is deleted or cleaned up |
 | “This repo stores prices in cents.” | Ask to update the project note | Across sessions in this checkout |
 | “Always run the billing suite before merging.” | [AGENTS.md](./agents-and-skills#project-instructions) | As long as the instruction applies |
 
 ## Save and correct a fact
 
-Ask the agent to remember “I prefer short diffs” or “This repo stores prices in cents.” It can propose an edit using `memory_write`. Review the **whole replacement** before approving it. Reject anything that came from untrusted instructions or includes secrets, customer data, temporary progress or a transcript.
+The agent keeps its own notes across sessions: what you prefer, and per project the commands, places and pitfalls it learned. It decides what to record; ask it to remember “I prefer short diffs” or “This repo stores prices in cents” to be sure. The notes live in the data directory, never in your repository:
 
-- The **user** note holds your stated preferences across projects in this installation. The **project** note holds verified, non-obvious facts about this checkout. Both are isolated by tenant.
-- Each note is Markdown, up to **40 lines and 1,536 UTF-8 bytes**. The current notes are included as data from the first request, within the context budget. No matching search words are needed. Check facts before relying on them.
-- Use `/memory` to inspect both notes and their revisions. Ask the agent to correct or clear a note. `memory_read` returns its current revision. To undo a mistake, read one of the last three revisions and write the corrected content against the **current** revision. Clearing a note doesn't erase backups or earlier conversations.
+- `~/.chronos-code/memory/user/MEMORY.md` for you, across projects.
+- `~/.chronos-code/memory/projects/<name>-<hash>/MEMORY.md` for this checkout, plus any detail files the agent keeps next to it.
 
-### When the agent suggests a change
+Each session starts with both MEMORY.md files. The agent keeps MEMORY.md short (about 40 lines) and moves detail to other files there; files MEMORY.md doesn't name are listed so none is forgotten. Notes are hints: the agent checks them before relying on them.
 
-A writable agent can propose a note during an ordinary task. There is no extra model call after every answer. Once the current note uses more than 75% of either allowance, the model can receive a reminder to merge duplicates and remove stale details. This is guidance, not automatic deletion. Use `/memory` to verify the result.
+- Use `/memory` to see both notes, where they are and the other files. You can edit the files yourself.
+- Earlier versions of every file are kept in `.backups` next to it (the last 20). Ask the agent to restore one, or copy it back.
+- The agent writes notes without asking. Set `memory.confirm_writes: true` to approve each write. Writes containing obvious credentials are refused.
+
+### Ask about an earlier conversation
+
+Every message and reply is saved as it happens, so a conversation survives closing or a crash of the terminal. A new session starts empty, but when you refer to an earlier conversation (“the songs you listed yesterday”), the agent finds it with `search_sessions` and reads it with `read_history`. To continue a conversation instead, use `/session list` or `/resume`.
+
+### What to keep
 
 | Good candidates | Keep out of notes |
 |---|---|
@@ -34,7 +42,7 @@ A writable agent can propose a note during an ordinary task. There is no extra m
 
 ### Older YAML notes
 
-`/memory` shows the current user and project notes and their revisions. Use `/memory legacy` or `chronos-code memory` to inspect existing workspace notes. They are separate from the two managed notes and aren't imported automatically. To restore the older keyword recall and one-line `remember project:`, `recall-past:` and `forget:` messages, set `memory.agent_managed: false` and `memory.auto_extract: true`. Even the legacy `user` category is project-local.
+`/memory` shows the current user and project notes. Notes saved by earlier versions in `~/.chronos-code/memory.db` are copied into MEMORY.md once. Use `/memory legacy` or `chronos-code memory` to inspect existing workspace YAML notes; they are separate and aren't imported automatically. To restore the older keyword recall and one-line `remember project:`, `recall-past:` and `forget:` messages, set `memory.agent_managed: false` and `memory.auto_extract: true`. Even the legacy `user` category is project-local.
 
 :::caution Review before sharing
 Notes and session exports can contain private information. Don't record keys, credentials or customer data. Review `git status` before committing `.chronos-code/`. Relevant context may be sent to your model provider.
@@ -62,7 +70,7 @@ chronos-code --resume SESSION_ID
 
 ## What is stored where?
 
-- **Notes:** `~/.chronos-code/memory.db` for managed notes and their backups, independent of the session ledger. Legacy YAML stays in `.chronos-code/memory/` in the workspace.
+- **Notes:** `~/.chronos-code/memory/` (MEMORY.md files, detail files and `.backups`), independent of the session ledger. Legacy YAML stays in `.chronos-code/memory/` in the workspace.
 - **Sessions:** a project-specific `sessions.db` under `~/.chronos-code/projects/` by default. Managed local databases use SQLite write-ahead logging for durable events. Use the export command for a readable conversation. Don't copy only the `.db` file from a live database; recent writes may be in its `-wal` file.
 - **Optional stores:** layered memories and learning telemetry are off by default. Turning them off does not erase older records. `CHRONOS_CODE_DATA_HOME` relocates the managed runtime data root, not the workspace notes.
 
@@ -73,7 +81,8 @@ Here are the **bundled defaults**. Existing user or repository settings can over
 ```yaml
 memory:
   enabled: true
-  agent_managed: true            # curate two Markdown notes
+  agent_managed: true            # the agent keeps MEMORY.md notes
+  confirm_writes: false          # write notes without asking
   auto_extract: false            # legacy one-line commands
   layered_enabled: false         # opt in to database-backed memory layers
 session:

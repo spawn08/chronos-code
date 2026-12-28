@@ -148,13 +148,18 @@ func (o *Orchestrator) parseMemoryIntent(message string) (memory.Intent, bool, e
 
 type runtimeMemory struct {
 	managed bool
-	layers  bool
-	store   *memory.LayerStore
-	options memory.LayerOptions
-	mu      sync.Mutex
-	closed  bool
-	stop    chan struct{}
-	workers sync.WaitGroup
+	// confirmWrites asks the person before each memory_write.
+	confirmWrites bool
+	// Memory files live under home; root names the project; localUser is the
+	// local terminal's user, whose notes use the plain directory layout.
+	home, root, localUser string
+	layers                bool
+	store                 *memory.LayerStore
+	options               memory.LayerOptions
+	mu                    sync.Mutex
+	closed                bool
+	stop                  chan struct{}
+	workers               sync.WaitGroup
 }
 
 func setupRuntimeMemory(ctx context.Context, cfg *config.Config, paths config.ProjectPaths, agents map[string]*agent.Agent) (*runtimeMemory, error) {
@@ -192,7 +197,8 @@ func setupRuntimeMemory(ctx context.Context, cfg *config.Config, paths config.Pr
 	if err != nil {
 		return nil, err
 	}
-	r := &runtimeMemory{managed: cfg.Memory.AgentManaged, layers: layers, store: store, options: options, stop: make(chan struct{})}
+	r := &runtimeMemory{managed: cfg.Memory.AgentManaged, confirmWrites: cfg.Memory.ConfirmWrites, layers: layers, store: store, options: options, stop: make(chan struct{}),
+		home: home, root: paths.Root, localUser: options.UserID}
 	for _, a := range agents {
 		userID := a.UserID
 		if r.layers {

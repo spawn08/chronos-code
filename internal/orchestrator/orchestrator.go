@@ -3072,6 +3072,11 @@ func (o *Orchestrator) SetApprovalHandler(handler tool.ApprovalFunc) {
 				if o.permissionSkip.Load() {
 					return true, nil
 				}
+				// Notes are the agent's own files outside the workspace; the
+				// handler still refuses delegated, scratch and plan-mode writes.
+				if o.runtimeMemory != nil && o.runtimeMemory.managed && (toolName == "memory_read" || toolName == "memory_write" && !o.runtimeMemory.confirmWrites) {
+					return true, nil
+				}
 				if handler == nil {
 					return false, nil
 				}
@@ -3747,7 +3752,7 @@ const minCompressTokens = 4000
 // and a ranged read already asked for exactly the lines it wants.
 func neverCompressTool(name string, args map[string]any) bool {
 	switch name {
-	case skillToolName, "spawn_subagent", "await_shell", "read_artifact", "list_artifacts", "read_history", "await_tool", "cancel_tool", "discover_tools", "call_tool":
+	case skillToolName, "spawn_subagent", "await_shell", "read_artifact", "list_artifacts", "read_history", "search_sessions", "await_tool", "cancel_tool", "discover_tools", "call_tool":
 		return true
 	case "file_read":
 		start, hasStart := lineNumber(args["start_line"])
