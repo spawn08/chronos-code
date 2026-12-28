@@ -666,7 +666,12 @@ func turnChangedFiles(items []turnItem, changedPaths []string) bool {
 			return true
 		}
 	}
-	return len(changedPaths) > 0
+	for _, path := range changedPaths {
+		if path != "" && path != "." {
+			return true
+		}
+	}
+	return false
 }
 
 // clickedReviewShortcut is a click on "Review changes" in the footer row.

@@ -44,9 +44,10 @@ type workingContextHook struct {
 // can mistake this turn for a previous request. No cross-invocation cache.
 type turnPinsKey struct{}
 type turnPins struct {
-	edits contextEdits
-	once  sync.Once
-	pins  []model.Message
+	progress *turnProgress
+	edits    contextEdits
+	once     sync.Once
+	pins     []model.Message
 }
 
 func withTurnInput(ctx context.Context, message string) context.Context {
@@ -191,6 +192,17 @@ func (h *workingContextHook) Before(ctx context.Context, evt *hooks.Event) error
 	note := func(text string) model.Message {
 		return model.Message{Role: model.RoleUser, Name: workingContextName, TurnScoped: true, Uncached: true, Content: text}
 	}
+	// Progress is optional. Never shorten a rule, tool result or live state to fit it.
+	if progress := interactiveProgress(ctx); progress != nil {
+		guidance := h.o.cfg.InteractiveProgress
+		room := maxWorkingContextBytes - len(stableText) - len(liveText)
+		if len(guidance.Prompt) <= room {
+			scoped = append(scoped, note(guidance.Prompt))
+			if len(guidance.Prompt)+len(guidance.Reminder) <= room && progress.due(time.Now()) {
+				liveText += guidance.Reminder
+			}
+		}
+	}
 	if stableText != "" {
 		scoped = append(scoped, note(stableText))
 	}
@@ -249,6 +261,9 @@ func (h *workingContextHook) After(ctx context.Context, evt *hooks.Event) error 
 	}
 	if summaryRequest(req) {
 		return h.finishSummary(ctx, req, resp)
+	}
+	if progress := interactiveProgress(ctx); progress != nil && resp.Err == nil {
+		progress.observe(resp, time.Now())
 	}
 	currentBlocks := requestBlockHashes(req)
 	data, _ := json.Marshal(currentBlocks)

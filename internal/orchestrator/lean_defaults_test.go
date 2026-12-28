@@ -50,6 +50,15 @@ func TestEmbeddedInteractiveRequest(t *testing.T) {
 	if strings.Count(system, "Own the task until it is done or genuinely blocked") != 1 || strings.Count(system, "Follow the pinned intent/evidence and code-navigation policy") != 1 {
 		t.Fatal("expected the primary agent's delivery and context policy exactly once")
 	}
+	for _, part := range []string{
+		"final reply stand on its own", "what changed or what you found", "key files or deliverables",
+		"checks actually run and their results", "gaps, failures or blockers", "observed evidence",
+		"answer simple questions directly", "honor the requested output format",
+	} {
+		if strings.Count(system, part) != 1 {
+			t.Errorf("missing or repeated final reply guidance %q", part)
+		}
+	}
 	for _, part := range []string{"<environment>", "cwd: " + contextPath(root), runtime.GOOS + "/" + runtime.GOARCH, "shell: " + hostshell.Name(), hostshell.Guidance(), "date: ", "git repository: ", "</environment>"} {
 		if strings.Count(system, part) != 1 {
 			t.Errorf("missing or repeated first-request context %q", part)

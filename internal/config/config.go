@@ -23,8 +23,15 @@ import (
 	"github.com/spawn08/chronos/sdk/agent"
 )
 
+// InteractiveProgress belongs to the bundled persona, not custom system prompts.
+type InteractiveProgress struct {
+	Prompt   string `yaml:"prompt"`
+	Reminder string `yaml:"reminder"`
+}
+
 type Config struct {
-	agent.FileConfig `yaml:",inline"`
+	agent.FileConfig    `yaml:",inline"`
+	InteractiveProgress InteractiveProgress `yaml:"-" json:"-"`
 
 	// Ephemeral is a per-process setting (run --ephemeral or
 	// CHRONOS_CODE_EPHEMERAL=1), never read from YAML. It turns off
@@ -1044,13 +1051,17 @@ func injectSystemPrompts(cfg *Config) {
 			continue
 		}
 		var agentDef struct {
-			SystemPrompt string   `yaml:"system_prompt"`
-			Instructions []string `yaml:"instructions"`
+			SystemPrompt string              `yaml:"system_prompt"`
+			Progress     InteractiveProgress `yaml:"interactive_progress"`
+			Instructions []string            `yaml:"instructions"`
 		}
 		if err := yaml.Unmarshal(data, &agentDef); err != nil {
 			continue
 		}
 		cfg.Agents[i].System = agentDef.SystemPrompt
+		if cfg.Agents[i].ID == "chronos-code" {
+			cfg.InteractiveProgress = agentDef.Progress
+		}
 		if len(cfg.Agents[i].Instructions) == 0 && len(agentDef.Instructions) > 0 {
 			cfg.Agents[i].Instructions = agentDef.Instructions
 		}

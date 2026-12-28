@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spawn08/chronos-code/internal/orchestrator"
+	"github.com/spawn08/chronos-code/internal/verification"
 )
 
 func RenderOperationalSnapshot(snapshot orchestrator.OperationalSnapshot, width int) string {
@@ -91,4 +92,37 @@ func emptyLabel(value string) string {
 		return "unknown"
 	}
 	return value
+}
+
+// taskChangeReceipt uses only this execution's recorded paths, not the entire
+// dirty tree. A workspace-wide invalidation (".") is not evidence of a file.
+func taskChangeReceipt(paths []string, decision verification.Decision) string {
+	var names []string
+	count := 0
+	for _, path := range paths {
+		if path == "." || path == "" {
+			continue
+		}
+		count++
+		if len(names) < 2 {
+			names = append(names, fitStart(reviewText(path), 40))
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	note := "Observed changes: " + strings.Join(names, ", ")
+	if count > len(names) {
+		note += fmt.Sprintf(" +%d more", count-len(names))
+	}
+	if total := len(decision.Obligations); total > 0 {
+		satisfied := 0
+		for _, check := range decision.Obligations {
+			if check.Status == verification.StatusSatisfied {
+				satisfied++
+			}
+		}
+		note += fmt.Sprintf(" · checks satisfied: %d/%d", satisfied, total)
+	}
+	return note
 }
