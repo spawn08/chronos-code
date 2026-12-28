@@ -363,7 +363,11 @@ func printVersion() error {
 }
 
 func printUsage() error {
-	fmt.Print(`chronos-code — AI coding agent harness built on Chronos
+	return printUsageTo(os.Stdout)
+}
+
+func printUsageTo(w io.Writer) error {
+	_, err := io.WriteString(w, `chronos-code — AI coding agent harness built on Chronos
 
 Usage:
   chronos-code                    Start interactive REPL (default)
@@ -409,7 +413,7 @@ Usage:
   chronos-code learn show <id>                           Show a suggestion's full YAML and rationale
   chronos-code learn accept <id>                         Apply a suggestion (agent or pattern)
   chronos-code learn reject <id>                          Discard a suggestion
-` + evalHelp + `  chronos-code team list                                   List configured teams
+`+evalHelp+`  chronos-code team list                                   List configured teams
   chronos-code team run <team_id> <message>                Run a team on a task
   chronos-code delivery backup <path> | restore <source> <new-path>  Offline delivery database snapshots
   chronos-code skills list                                  List discovered skills (project + user + bundled)
@@ -441,7 +445,7 @@ Global flags:
   --plan-mode                     Start in plan mode: plan first, then implement once the plan is approved
                                   (the TUI asks for approval; headless runs auto-approve)
 `)
-	return nil
+	return err
 }
 
 func runAgents() error {

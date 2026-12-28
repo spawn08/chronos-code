@@ -74,6 +74,8 @@ For Azure OpenAI, use `/login` and select Azure. Enter the **deployment name**, 
 
 By default, Chronos Code picks a model for each request based on how complex it looks. Simple lookups go to a small, fast model and hard debugging or design work goes to a stronger one. It only switches to a provider you have credentials for. The choices are defined in `routing.yaml` under `model_routing`.
 
+Older `routing.yaml` files may still contain a `ppd:` block. Chronos Code ignores that block; the rest of your routing configuration still applies.
+
 If you'd rather always use exactly the model you configured:
 
 - Pin it for the session with `--model`, `CHRONOS_CODE_MODEL`, or `/model`. A pinned model is never switched.

@@ -450,6 +450,30 @@ func TestBundledModelRouting(t *testing.T) {
 	}
 }
 
+func TestParseIgnoresRetiredPPDWithoutDroppingRoutes(t *testing.T) {
+	cfg, err := Parse([]byte(`ppd:
+  mode: enabled
+  specialist: old-planner
+intent_routing:
+  - intent: explain
+    agent: custom-reader
+    patterns: ["explain"]
+model_routing:
+  models:
+    medium:
+      edit: {provider: openai, model: custom-model}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.IntentRouting) != 1 || cfg.IntentRouting[0].Agent != "custom-reader" {
+		t.Fatalf("intent routes = %+v", cfg.IntentRouting)
+	}
+	if got, ok := cfg.ResolveModel(ComplexityMedium, TaskKindEdit); !ok || got.Model != "custom-model" {
+		t.Fatalf("model route = (%+v, %v)", got, ok)
+	}
+}
+
 func TestParseRejectsUnknownTopLevelKey(t *testing.T) {
 	_, err := Parse([]byte("router: {}\nunsupported_feature: {}\n"))
 	if err == nil || !strings.Contains(err.Error(), `unknown top-level key "unsupported_feature"`) {
@@ -483,7 +507,7 @@ func TestBundledRoutingDoesNotAdvertiseUnsupportedSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, section := range []string{"escalation:", "pipelines:", "cost_optimization:"} {
+	for _, section := range []string{"escalation:", "pipelines:", "cost_optimization:", "ppd:"} {
 		if strings.Contains(string(data), "\n"+section) {
 			t.Errorf("bundled routing contains unsupported top-level section %q", section)
 		}

@@ -94,6 +94,7 @@ func Parse(data []byte) (*Config, error) {
 			// document-only sections were removed from the bundled defaults.
 			"explicit_switch": true, "escalation": true, "pipelines": true,
 			"cost_optimization": true,
+			"ppd":               true, // Compatibility only; no runtime field or behavior.
 		}
 		for i := 0; i < len(root.Content); i += 2 {
 			if key := root.Content[i].Value; !known[key] {
