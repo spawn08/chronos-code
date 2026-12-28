@@ -180,7 +180,7 @@ If clicks don't work, check `/mouse` or type `/preview` followed by the destinat
 
 Press **F5**, run `/diff`, or type `show diff` to open the read-only review. It works while the agent runs, keeps your draft, and does not start a model turn. Standalone requests like `show me the diff` open the panel; prompts that also ask for analysis still go to the agent. When changes are detected, **Review changes F5** appears by the branch name, and the first turn that edits files mentions the shortcut once.
 
-The panel compares the working tree (staged, unstaged, and non-ignored untracked files) with `HEAD`. Run `/diff internal/tui` to narrow it to a file or folder. Use `/inspect changes` instead for edit calls from the current or latest turn.
+The panel compares the working tree (staged, unstaged, and non-ignored untracked files) with `HEAD`. Run `/diff internal/tui` to narrow it to a file or folder. Outside a Git working tree, the panel says **Nothing to compare** and does not scan nested repositories. Use `/inspect changes` instead for edit calls from the current or latest turn.
 
 One changed file opens immediately. With several files, the panel starts with a list of statuses and line counts. Click a row to expand or collapse its patch, press **Alt+↑/↓** to move between files, or press **F4** to switch between the list and all patches. The old and new numbers stay aligned as long lines wrap inside the code column. **Ctrl+F** searches the visible review; use **F4** to search across all patches. **F5** refreshes and keeps the selected file if it is still changed.
 

@@ -85,7 +85,7 @@ func TestCollectReviewCleanWorktree(t *testing.T) {
 	dir, git := gitRepo(t)
 	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "initial")
 	snap, err := collectReview(t.Context(), dir, "")
-	if err != nil || len(snap.files) != 0 || snap.truncated {
+	if err != nil || len(snap.files) != 0 || snap.truncated || snap.noWorktree {
 		t.Fatalf("clean worktree = %+v, %v", snap, err)
 	}
 	rows, _, _ := renderReview(snap, reviewFilesOnly, 48)
@@ -95,10 +95,10 @@ func TestCollectReviewCleanWorktree(t *testing.T) {
 }
 
 func TestCollectReviewOutsideWorktree(t *testing.T) {
-	for _, bare := range []bool{false, true} {
-		t.Run(strconv.FormatBool(bare), func(t *testing.T) {
+	for _, kind := range []string{"plain", "bare"} {
+		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
-			if bare {
+			if kind == "bare" {
 				cmd := exec.Command("git", "init", "--bare", "-q", dir)
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("git init --bare: %v: %s", err, out)
@@ -106,8 +106,9 @@ func TestCollectReviewOutsideWorktree(t *testing.T) {
 			} else {
 				t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
 			}
-			if _, err := collectReview(t.Context(), dir, ""); err == nil || !strings.Contains(err.Error(), "require a Git worktree") {
-				t.Fatalf("review outside a worktree: %v", err)
+			snap, err := collectReview(t.Context(), dir, "")
+			if err != nil || !snap.noWorktree || len(snap.files) != 0 {
+				t.Fatalf("review outside a worktree = %+v, %v", snap, err)
 			}
 		})
 	}
@@ -184,6 +185,51 @@ func reviewSnapshotOf(paths ...string) reviewSnapshot {
 			body: "@@ -1 +1 @@\n-old " + p + "\n+new " + p + "\n"})
 	}
 	return snap
+}
+
+func TestReviewF5OutsideGitShowsEmptyState(t *testing.T) {
+	m := newTestAppModel(t)
+	root := m.workspaceRoot()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+	// A workspace may contain repositories without being one itself.
+	child := filepath.Join(root, "project")
+	if output, err := exec.Command("git", "init", "-q", child).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	writeFile(t, filepath.Join(child, "child-change.go"), "child\n")
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m.input.SetValue("half-written draft")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF5})
+	if cmd == nil {
+		t.Fatal("F5 did not start a review")
+	}
+	m.Update(cmd())
+	if m.review == nil {
+		t.Fatal("the review closed instead of showing its empty state")
+	}
+	if m.review.err != "" || len(m.review.snap.files) != 0 {
+		t.Fatalf("expected an empty, non-error review, got %d files and error %q", len(m.review.snap.files), m.review.err)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Nothing to compare.") || !strings.Contains(view, "Git working tree") || strings.Contains(view, "vs HEAD") {
+		t.Fatalf("expected the no-working-tree message, got:\n%s", view)
+	}
+	if m.input.Value() != "half-written draft" {
+		t.Fatal("opening the review changed the draft")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.review != nil {
+		t.Fatal("Esc did not close the review")
+	}
+}
+
+func TestCollectReviewReportsBrokenGitSetup(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, ".git"), "invalid gitfile\n")
+	snap, err := collectReview(t.Context(), dir, "")
+	if err == nil || !strings.Contains(err.Error(), "invalid gitfile") || snap.noWorktree {
+		t.Fatalf("a broken Git setup must still report the real error: %+v, %v", snap, err)
+	}
 }
 
 func TestReviewOpensDuringTurnAndKeepsDraft(t *testing.T) {
