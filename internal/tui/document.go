@@ -111,10 +111,6 @@ type documentPane struct {
 	line       int
 	wraps      map[int]string
 	pressed    *transcriptCell
-	patch      *workspacePatch
-	fileIndex  int
-	showPatch  bool
-	patchRows  []int // raw patch line for each rendered row
 	size       documentSize
 	frame      documentFrame
 }
@@ -187,9 +183,6 @@ func cleanDocumentText(text string) string {
 }
 
 func (m *appModel) requestDocument(target string) tea.Cmd {
-	if !browser.WebURL(target) {
-		m.diffRequestID++
-	}
 	m.documentRequest++
 	id, workspace := m.documentRequest, m.workspaceRoot()
 	ctx, orch := m.ctx, m.orch
@@ -254,12 +247,15 @@ func (m *appModel) toggleDocumentSize() {
 }
 
 func (m *appModel) transcriptWidth() int {
+	if m.reviewVisible() {
+		if x := m.reviewColumn(); x > 0 {
+			return x
+		}
+		return max(1, m.width)
+	}
 	if m.documentVisible() && m.documentDocked() {
 		if m.width < documentSplitWidth {
 			return m.width/2 - 1
-		}
-		if m.document.patch != nil {
-			return m.width - m.width*47/100 - 1
 		}
 		return m.width - max(32, m.width/3) - 1
 	}
@@ -294,26 +290,6 @@ func (m *appModel) resizeDocument() {
 	p.pressed = nil
 	p.frame = documentFrame{}
 	p.viewport.SetWidth(width)
-	if p.patch != nil {
-		anchor := -1
-		if offset < len(p.patchRows) {
-			anchor = p.patchRows[offset]
-		}
-		p.renderDiff()
-		if anchor >= 0 {
-			for i, line := range p.patchRows {
-				if line == anchor {
-					offset = i
-					break
-				}
-			}
-		}
-		p.viewport.SetYOffset(offset)
-		if !p.showPatch {
-			p.revealDiffSelection()
-		}
-		return
-	}
 	text := strings.ReplaceAll(p.text, "\t", "    ")
 	kind := p.kind()
 	var rows []string
@@ -375,7 +351,6 @@ func (m *appModel) documentStartCol() int {
 }
 
 func (m *appModel) closeDocument() {
-	m.diffRequestID++
 	m.documentRequest++
 	m.document = nil
 	m.reflowDocumentLayout()
@@ -421,8 +396,7 @@ func (m *appModel) documentView(body string) string {
 }
 
 const (
-	paneBack = iota
-	paneResize
+	paneResize = iota
 	paneClose
 	paneButtonCount
 )
@@ -436,12 +410,6 @@ func (m *appModel) documentButtons() (buttons paneButtons) {
 	buttons[paneClose] = "[×]"
 	if width < 3 {
 		buttons[paneClose] = "×"
-	}
-	if p.showPatch && width >= 8 {
-		buttons[paneBack] = "[←]"
-		if width >= 42 {
-			buttons[paneBack] = "[← Files]"
-		}
 	}
 	if m.width >= documentMinSplit {
 		if !m.documentDocked() {
@@ -472,39 +440,6 @@ func (p *documentPane) frameRows(labels paneButtons) []string {
 	header := styleHeader.Render(ansi.Truncate("Preview · "+fitWorkspace(title, max(0, titleWidth-10)), titleWidth, "…"))
 	progress := fmt.Sprintf("%s · %d%%", p.kind(), int(p.viewport.ScrollPercent()*100))
 	controls := "Alt+↑/↓ · Esc"
-	if patch := p.patch; patch != nil {
-		label := fmt.Sprintf("Changes · %d files", len(patch.files))
-		if len(patch.files) == 1 {
-			label = "Changes · 1 file"
-		}
-		stats := diffCounts(patch.added, patch.removed)
-		progress = "Read-only"
-		controls = "Alt+↑↓ Select · Alt+→ Open"
-		if len(patch.files) == 0 {
-			controls = "Esc Close"
-		}
-		if p.showPatch {
-			file := patch.files[p.fileIndex]
-			stats = diffCounts(file.added, file.removed)
-			prefix := fmt.Sprintf("%d/%d %s · ", p.fileIndex+1, len(patch.files), file.status)
-			nameWidth := titleWidth - ansi.StringWidth(prefix)
-			if nameWidth-ansi.StringWidth(stats)-2 >= 10 {
-				nameWidth -= ansi.StringWidth(stats) + 2
-			}
-			label = prefix + fitWorkspace(file.name, max(0, nameWidth))
-			controls = "Alt+← Files · Alt+↑↓ Scroll"
-		}
-		if patch.truncated {
-			progress = "Partial diff"
-			if ansi.StringWidth(progress+"  "+controls) > width {
-				label = "Partial · " + label
-			}
-		}
-		header = styleHeader.Render(ansi.Truncate(label, titleWidth, "…"))
-		if ansi.StringWidth(header+stats)+2 <= titleWidth {
-			header = chromeRow(header, stats, titleWidth)
-		}
-	}
 	header = chromeRow(header, buttons, width)
 	if ansi.StringWidth(progress+"  "+controls) > width {
 		progress = ""
@@ -554,7 +489,7 @@ func (m *appModel) paneCell(row, col int) *transcriptCell {
 		}
 		return nil
 	}
-	if p.showPatch || row > p.viewport.Height() {
+	if row > p.viewport.Height() {
 		return nil
 	}
 	y := row - 1 + p.viewport.YOffset()
@@ -578,15 +513,9 @@ func (m *appModel) releasePaneClick(row, col int) (target string, handled bool) 
 		switch pressed.col {
 		case paneClose:
 			m.closeDocument()
-		case paneBack:
-			p.showDiffFile(p.fileIndex, false)
 		case paneResize:
 			m.toggleDocumentSize()
 		}
-		return "", true
-	}
-	if p.patch != nil {
-		p.showDiffFile(pressed.row, true)
 		return "", true
 	}
 	hit := transcriptSelection{rows: p.viewport.rows, wraps: p.wraps, pressed: *pressed}

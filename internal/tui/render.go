@@ -51,7 +51,9 @@ type inspectionOverlay struct {
 type inspectionEntry struct{ title, content string }
 
 func (m *appModel) openInspection(title, content string) {
-	m.diffRequestID++ // A newer inspection supersedes an in-flight /diff snapshot.
+	if m.review != nil && m.review.loading {
+		m.closeReview()
+	}
 	m.inspection = &inspectionOverlay{title: title, content: limitInspection(content), viewport: viewport.New(), entry: -1}
 	m.inspection.overview = m.inspection.content
 	m.inspection.resize(m.width, m.inspectionHeight())

@@ -137,17 +137,18 @@ func TestWorkspaceDiffResizeKeepsSelectedPatchAndScroll(t *testing.T) {
 	m.input.SetValue("composer draft")
 	m.resizeViewport()
 	long := strings.Repeat("界", 39)
-	patch := parseWorkspacePatch("diff --git a/first b/first\n@@ -1 +1 @@\n-old\n+new\n" +
+	files := parseReviewDiff("diff --git a/first b/first\n@@ -1 +1 @@\n-old\n+new\n" +
 		"diff --git a/second b/second\n@@ -1,50 +1,51 @@\n" + strings.Repeat(" "+long+"\n", 50) + "+new")
-	m.Update(diffSnapshotMsg{id: m.diffRequestID, patch: patch})
+	m.openReview("")
+	m.Update(reviewLoadedMsg{id: m.reviewRequest, snap: reviewSnapshot{files: files}})
 	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown, Mod: tea.ModAlt}))
-	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyRight, Mod: tea.ModAlt}))
-	p := m.document
-	if !p.showPatch || p.fileIndex != 1 {
+	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown, Mod: tea.ModAlt}))
+	p := m.review
+	if p.selected != 1 {
 		t.Fatal("did not open the second changed file")
 	}
-	p.viewport.SetYOffset(38)
-	index := p.patchRows[p.viewport.YOffset()]
+	p.scroll(38, m.reviewHeight())
+	anchor := p.anchors[p.offset]
 	check := func(width int, docked bool) {
 		t.Helper()
 		screen := ansi.Strip(m.View().Content)
@@ -160,10 +161,10 @@ func TestWorkspaceDiffResizeKeepsSelectedPatchAndScroll(t *testing.T) {
 		if len(rows) != m.height || !strings.Contains(strings.Join(rows[m.viewport.Height():], "\n"), "composer draft") {
 			t.Fatalf("width %d: panel changed the screen height or covered the composer", width)
 		}
-		if m.document != p || !p.showPatch || p.fileIndex != 1 || p.patchRows[p.viewport.YOffset()] != index {
+		if m.review != p || p.selected != 1 || p.anchors[p.offset] != anchor {
 			t.Fatalf("width %d: resize lost the selected file or patch position", width)
 		}
-		if m.documentDocked() != docked || strings.Contains(screen, "VISIBLE CHAT MARKER") != docked {
+		if (m.reviewColumn() > 0) != docked || strings.Contains(screen, "VISIBLE CHAT MARKER") != docked {
 			t.Fatalf("width %d: wrong transcript visibility (docked=%v)", width, docked)
 		}
 		if v, _ := m.selectionViewport(); (v != nil) != docked {
@@ -182,34 +183,31 @@ func TestWorkspaceDiffResizeKeepsSelectedPatchAndScroll(t *testing.T) {
 		m.Update(tea.MouseReleaseMsg(mouse))
 	}
 	check(124, true)
-	clickButton("[Expand]")
+	clickButton("Full F8")
 	check(124, false)
 	m.Update(tea.WindowSizeMsg{Width: 96, Height: 24})
 	check(96, false)
-	clickButton("[Shrink]")
+	clickButton("Split F8")
 	check(96, true)
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
-	check(60, true)
+	check(60, false)
 	m.Update(tea.WindowSizeMsg{Width: 50, Height: 24})
 	check(50, false)
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
-	check(60, true)
+	check(60, false)
 	m.mouseCapture = false
 	m.Update(tea.KeyPressMsg(tea.Key{Code: 'z', Mod: tea.ModAlt}))
 	check(60, false)
 	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
-	if m.document != nil || m.viewport.Width() != 60 || m.input.Value() != "composer draft" {
+	if m.review != nil || m.viewport.Width() != 60 || m.input.Value() != "composer draft" {
 		t.Fatal("Esc did not restore the transcript and preserve the draft")
 	}
 }
 
 func TestPreviewHeaderButtons(t *testing.T) {
-	for _, tc := range []struct {
-		width int
-		back  string
-	}{{124, "[← Files]"}, {90, "[←]"}, {60, "[← Files]"}} {
+	for _, width := range []int{124, 90, 60} {
 		m := newTestAppModel(t)
-		m.Update(tea.WindowSizeMsg{Width: tc.width, Height: 24})
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
 		m.input.SetValue("unsent draft")
 		m.resizeViewport()
 
@@ -217,8 +215,8 @@ func TestPreviewHeaderButtons(t *testing.T) {
 			t.Helper()
 			row, _, _ := strings.Cut(ansi.Strip(m.View().Content), "\n")
 			x := strings.LastIndex(row, label)
-			if x < 0 || ansi.StringWidth(row) > tc.width {
-				t.Fatalf("width %d: missing button %q or overflowing header: %q", tc.width, label, row)
+			if x < 0 || ansi.StringWidth(row) > width {
+				t.Fatalf("width %d: missing button %q or overflowing header: %q", width, label, row)
 			}
 			return tea.Mouse{X: ansi.StringWidth(row[:x]) + 1, Button: tea.MouseLeft}
 		}
@@ -233,30 +231,12 @@ func TestPreviewHeaderButtons(t *testing.T) {
 		m.Update(tea.MouseMotionMsg(closeButton))
 		m.Update(tea.MouseReleaseMsg(closeButton))
 		if m.document == nil {
-			t.Fatalf("width %d: dragging closed the preview", tc.width)
+			t.Fatalf("width %d: dragging closed the preview", width)
 		}
 		click(closeButton)
-		if m.document != nil || m.viewport.Width() != tc.width || m.input.Value() != "unsent draft" {
-			t.Fatalf("width %d: close did not restore the chat and draft", tc.width)
+		if m.document != nil || m.viewport.Width() != width || m.input.Value() != "unsent draft" {
+			t.Fatalf("width %d: close did not restore the chat and draft", width)
 		}
 
-		patch := parseWorkspacePatch("diff --git a/file b/file\n@@ -1 +1 @@\n-before\n+after")
-		m.Update(diffSnapshotMsg{id: m.diffRequestID, patch: patch})
-		m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyRight, Mod: tea.ModAlt}))
-		back := button(tc.back)
-		closeButton = button("[×]")
-		m.Update(tea.MouseClickMsg(back))
-		m.Update(tea.MouseReleaseMsg(closeButton))
-		if m.document == nil || !m.document.showPatch {
-			t.Fatalf("width %d: releasing on another button triggered an action", tc.width)
-		}
-		click(back)
-		if m.document == nil || m.document.showPatch || !strings.Contains(ansi.Strip(m.View().Content), "Changes · 1 file") {
-			t.Fatalf("width %d: back did not restore the changed-files list", tc.width)
-		}
-		click(button("[×]"))
-		if m.document != nil || m.input.Value() != "unsent draft" {
-			t.Fatalf("width %d: close did not dismiss the diff and keep the draft", tc.width)
-		}
 	}
 }

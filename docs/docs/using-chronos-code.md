@@ -178,11 +178,13 @@ If clicks don't work, check `/mouse` or type `/preview` followed by the destinat
 
 ## Review workspace changes
 
-Type `show diff` or `show me the diff` and press Enter to open the same read-only panel as `/diff`, without starting an agent turn. Standalone requests open the panel; prompts like `show the diff for main.go and explain it` still go to the agent. The panel compares tracked files on disk with `HEAD` and includes non-ignored untracked files. It isn't scoped to the agent's work: use `/inspect changes` to review the edit calls from the current or latest turn.
+Press **F5**, run `/diff`, or type `show diff` to open the read-only review. It works while the agent runs, keeps your draft, and does not start a model turn. Standalone requests like `show me the diff` open the panel; prompts that also ask for analysis still go to the agent. When changes are detected, **Review changes F5** appears by the branch name, and the first turn that edits files mentions the shortcut once.
 
-The panel starts with a list of changed files, their statuses, and line totals. Click a file, or select it with `Alt+↑` / `Alt+↓` and open it with `Alt+→`. The patch shows one file at a time, with labeled changes, color-coded additions and deletions, and **Old** and **New** line-number columns when there is room. Scroll with the wheel or `Alt+↑` / `Alt+↓`. Click **[← Files]** (shown as **[←]** when space is tight) or press `Alt+←` to return to the list. Click **[×]** or press `Esc` to close the panel.
+The panel compares the working tree (staged, unstaged, and non-ignored untracked files) with `HEAD`. Run `/diff internal/tui` to narrow it to a file or folder. Use `/inspect changes` instead for edit calls from the current or latest turn.
 
-Run `/diff` again to refresh. If the panel says **Partial diff**, use `git diff HEAD` for the full tracked patch and `git status --short` to list untracked files.
+One changed file opens immediately. With several files, the panel starts with a list of statuses and line counts. Click a row to expand or collapse its patch, press **Alt+↑/↓** to move between files, or press **F4** to switch between the list and all patches. The old and new numbers stay aligned as long lines wrap inside the code column. **Ctrl+F** searches the visible review; use **F4** to search across all patches. **F5** refreshes and keeps the selected file if it is still changed.
+
+At 110 columns or more the panel opens beside the conversation. Drag the divider or use **F6/F7** to resize; **F8** toggles between full width and split view. **Esc** or **← back** closes the panel. If the snapshot is truncated, use `git diff HEAD` for the full tracked patch and `git status --short` to list untracked files.
 
 ## Sessions
 

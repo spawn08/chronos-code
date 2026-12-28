@@ -430,7 +430,6 @@ type appModel struct {
 	lastTurnBlockIdx    int
 	hasLastTurn         bool
 	toolsExpanded       bool
-	diffRequestID       uint64
 	activeRequest       string // Original request only; never replayed after failure.
 	budgetRetried       bool   // Legacy state retained for compatibility; no whole-task retry.
 	lastUsage           model.Usage
@@ -467,6 +466,12 @@ type appModel struct {
 	selection       transcriptSelection
 	document        *documentPane
 	documentRequest uint64
+	// review is the changed-files panel. reviewShare (in 1/10000 of the width)
+	// keeps the chosen split while the app is open.
+	review          *reviewPane
+	reviewRequest   uint64
+	reviewShare     int
+	reviewHintShown bool
 	bottomView      string
 	bottomModal     bool
 
@@ -506,6 +511,7 @@ type appModel struct {
 	headerCacheDir     string
 	headerCacheSession string
 	headerCacheBranch  string
+	headerCacheReview  bool
 	announcedSession   string
 	costNoticeStep     int64
 
@@ -673,6 +679,10 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.path == "" { // browser launch
 			return m, nil
 		}
+		if m.review != nil {
+			m.reviewRequest++
+			m.review = nil
+		}
 		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line}
 		m.selection = transcriptSelection{}
 		m.reflowDocumentLayout()
@@ -684,6 +694,10 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseClickMsg:
 		mouse := msg.Mouse()
 		if mouse.Button == tea.MouseLeft {
+			if m.mouseCapture && m.pressReview(mouse.Y, mouse.X) {
+				m.selection = transcriptSelection{}
+				return m, nil
+			}
 			if m.document != nil {
 				m.document.pressed = m.paneCell(mouse.Y, mouse.X)
 			}
@@ -694,6 +708,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMotionMsg:
 		mouse := msg.Mouse()
 		if mouse.Button == tea.MouseLeft {
+			if m.dragReview(mouse.X) {
+				return m, nil
+			}
 			if m.document != nil {
 				m.document.pressed = nil
 			}
@@ -705,6 +722,13 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		mouse := msg.Mouse()
 		if mouse.Button != tea.MouseLeft {
 			return m, nil
+		}
+		if m.releaseReview(mouse.X) {
+			return m, nil
+		}
+		if m.clickedReviewShortcut(mouse.Y, mouse.X) {
+			m.selection = transcriptSelection{}
+			return m, m.openReview("")
 		}
 		if target, handled := m.releasePaneClick(mouse.Y, mouse.X); handled {
 			if target != "" {
@@ -721,6 +745,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseWheelMsg:
 		if !m.ready || !m.mouseCapture {
+			return m, nil
+		}
+		if m.wheelReview(msg) {
 			return m, nil
 		}
 		if mouse := msg.Mouse(); m.documentPointer(mouse.Y, mouse.X) {
@@ -891,17 +918,8 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case diffSnapshotMsg:
-		if msg.id != m.diffRequestID {
-			return m, nil
-		}
-		if msg.err != nil {
-			m.statusMsg = cleanDocumentText(msg.err.Error())
-			return m, nil
-		}
-		m.document = &documentPane{path: "Workspace diff", patch: msg.patch}
-		m.selection = transcriptSelection{}
-		m.reflowDocumentLayout()
+	case reviewLoadedMsg:
+		m.applyReview(msg)
 		return m, nil
 
 	case operationalSnapshotMsg:
@@ -1093,6 +1111,14 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.searching {
 		return m.handleSearchKey(msg)
 	}
+	if m.reviewVisible() {
+		if handled, cmd := m.handleReviewKey(msg); handled {
+			return m, cmd
+		}
+	} else if msg.String() == "f5" && m.ready {
+		// Review changes at any time, even mid-turn; the draft stays put.
+		return m, m.openReview("")
+	}
 	if m.documentVisible() {
 		switch msg.String() {
 		case "esc":
@@ -1107,19 +1133,8 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if msg.Code == tea.KeyUp {
 				direction = -1
 			}
-			if p.patch != nil && !p.showPatch {
-				p.showDiffFile(p.fileIndex+direction, false)
-			} else {
-				p.viewport.SetYOffset(p.viewport.YOffset() + 3*direction)
-			}
+			p.viewport.SetYOffset(p.viewport.YOffset() + 3*direction)
 			return m, nil
-		case "alt+left", "alt+right":
-			if p := m.document; p.patch != nil {
-				if open := msg.Code == tea.KeyRight; p.showPatch != open {
-					p.showDiffFile(p.fileIndex, open)
-				}
-				return m, nil
-			}
 		}
 	}
 	if matchesShortcut(msg, keys.Find) {
@@ -1429,7 +1444,7 @@ func (m *appModel) resizeViewport() {
 			}
 			m.viewportViewValid = false
 		}
-		m.reflowDocumentLayout()
+		m.reflowReview()
 	}
 }
 
@@ -1553,7 +1568,7 @@ func (m *appModel) updateSearchResults() {
 func (m *appModel) handleSubmit(line string) (tea.Model, tea.Cmd) {
 	if isWorkspaceDiffRequest(line) {
 		m.history.Add(line)
-		return m, m.openWorkspaceDiff()
+		return m, m.openReview("")
 	}
 	displayLine := line
 	explicitSkill := ""
@@ -2796,11 +2811,12 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 	case "/jobs":
 		return m, m.openJobs(arg)
 	case "/diff":
-		if arg != "" {
-			m.appendError(fmt.Errorf("usage: /diff"))
+		filter, err := reviewFilter(m.workspaceRoot(), arg)
+		if err != nil {
+			m.appendError(fmt.Errorf("usage: /diff [file or folder]: %w", err))
 			break
 		}
-		return m, m.openWorkspaceDiff()
+		return m, m.openReview(filter)
 	case "/usage":
 		m.appendSystem(m.usageSummary())
 	case "/status":
@@ -3909,6 +3925,11 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 	m.lastTurnInterrupted = interrupted
 	m.appendBlock(m.buildAssistantBlock(items, interrupted, err))
 	m.lastTurnItems = items
+	if err == nil && !interrupted && !m.reviewHintShown && turnChangedFiles(items, m.operational.ChangedPaths) {
+		// Teach the shortcut once, in the live transcript only.
+		m.reviewHintShown = true
+		m.appendSystem("Review changes: F5 or /diff [path]")
+	}
 	source := &transcriptSource{items: cloneTurnItems(m.lastTurnItems), name: m.displayAgentName(),
 		interrupted: interrupted, err: err, width: m.viewport.Width()}
 	for _, item := range source.items {
@@ -4319,6 +4340,8 @@ func (m *appModel) View() tea.View {
 	parts := make([]string, 0, 6)
 	if m.inspection != nil && m.approval == nil {
 		body = m.inspection.View()
+	} else if m.reviewVisible() {
+		body = m.reviewView(body)
 	} else if m.documentVisible() {
 		body = m.documentView(body)
 	}
@@ -4450,11 +4473,12 @@ func (m *appModel) renderHeaderBar() string {
 		return ""
 	}
 	agent, dir, session, branch := m.displayAgentName(), m.workDir, m.orch.CurrentSessionID(), m.operational.Branch
-	if m.headerCache != "" && m.headerCacheWidth == m.width && m.headerCacheAgent == agent && m.headerCacheDir == dir && m.headerCacheSession == session && m.headerCacheBranch == branch {
+	review := len(m.operational.ChangedPaths) > 0
+	if m.headerCache != "" && m.headerCacheWidth == m.width && m.headerCacheAgent == agent && m.headerCacheDir == dir && m.headerCacheSession == session && m.headerCacheBranch == branch && m.headerCacheReview == review {
 		return m.headerCache
 	}
-	m.headerCache = headerLine(m.width, agent, dir, branch, session)
-	m.headerCacheWidth, m.headerCacheAgent, m.headerCacheDir, m.headerCacheSession, m.headerCacheBranch = m.width, agent, dir, session, branch
+	m.headerCache = headerLineWith(m.width, agent, dir, branch, session, review)
+	m.headerCacheWidth, m.headerCacheAgent, m.headerCacheDir, m.headerCacheSession, m.headerCacheBranch, m.headerCacheReview = m.width, agent, dir, session, branch, review
 	return m.headerCache
 }
 
