@@ -291,18 +291,22 @@ func (m *appModel) resizeDocument() {
 	p.frame = documentFrame{}
 	p.viewport.SetWidth(width)
 	text := strings.ReplaceAll(p.text, "\t", "    ")
+	p.line = min(p.line, 1+strings.Count(text, "\n"))
 	kind := p.kind()
 	var rows []string
 	switch kind {
 	case "Markdown":
-		rows = strings.Split(renderMarkdown(text, width, wrapTranscriptText, true), "\n")
+		rendered, row := renderMarkdown(text, width, wrapTranscriptText, true, p.line)
+		rows = strings.Split(rendered, "\n")
+		if p.line > 0 {
+			offset = row
+		}
 	case "HTML":
 		rows = strings.Split(renderDocumentHTML(text, width), "\n")
 	default:
 		// Source anchors are measured after wrapping, while their numbers
 		// still refer to the original source lines.
 		lines := strings.Split(text, "\n")
-		p.line = min(p.line, len(lines))
 		for i, line := range lines {
 			if i+1 == p.line {
 				offset = len(rows)
@@ -326,17 +330,18 @@ func (m *appModel) resizeDocument() {
 }
 
 func (p *documentPane) kind() string {
-	if p.line > 0 {
-		return "Source"
-	}
 	switch strings.ToLower(filepath.Ext(p.path)) {
 	case ".md", ".markdown", ".mdown", ".mkd":
 		return "Markdown"
 	case ".html", ".htm", ".xhtml":
-		return "HTML"
-	default:
-		return "Text"
+		if p.line == 0 {
+			return "HTML"
+		}
 	}
+	if p.line > 0 {
+		return "Source"
+	}
+	return "Text"
 }
 
 // The viewport, frame and mouse hit testing share this content origin.

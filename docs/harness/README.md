@@ -45,7 +45,7 @@ Root causes:
 5. **Serialised** — all-or-nothing `ParallelSafe` (`agent.go:1149`); cleared when hooks exist
    (`orchestrator.go:697`).
 6. **Prompts invite spawning** — `chronos-code.yaml:39` ("tester gives independent execution
-   evidence"), PPD directives `orchestrator.go:2631-2653`.
+   evidence").
 
 ## 2. Tool-call performance
 

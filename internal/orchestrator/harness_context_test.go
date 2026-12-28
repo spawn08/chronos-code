@@ -15,7 +15,7 @@ func TestStripHarnessContext(t *testing.T) {
 		{"nested turn context and routing hint removed", nested, "fix the OI chain"},
 		{"unterminated block dropped", "keep <turn_context> partial", "keep"},
 		{"harness note dropped", "run the tests\n\n[harness note] Futility check: x", "run the tests"},
-		{"ppd and routing lines removed", "Routing hint: intent=debug specialist=debugger.\nPPD hint: plan\nreal ask", "real ask"},
+		{"routing hint removed", "Routing hint: intent=debug specialist=debugger.\nreal ask", "real ask"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

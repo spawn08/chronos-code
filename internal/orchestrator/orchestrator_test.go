@@ -851,32 +851,16 @@ func TestSelectPrimaryAgentPrefersChronosCode(t *testing.T) {
 }
 
 func TestFormatRoutingHintStaysAdvisory(t *testing.T) {
-	hint := formatRoutingHint("chronos-code", "debug", "debugger", true, nil)
+	hint := formatRoutingHint("chronos-code", "debug", "debugger", true)
 	if !strings.Contains(hint, "spawn_subagent debugger") || !strings.Contains(hint, "You remain chronos-code") || strings.Contains(hint, "complexity=") {
 		t.Fatalf("hint = %q (the classification must stay internal)", hint)
 	}
-	same := formatRoutingHint("debugger", "debug", "debugger", true, nil)
+	same := formatRoutingHint("debugger", "debug", "debugger", true)
 	if same != "" {
 		t.Fatalf("same-agent hint = %q, want none", same)
 	}
-	shadow := &router.PPDDecision{Action: router.PPDActionShadow, Specialist: "planner"}
-	if got := formatRoutingHint("chronos-code", "code", "chronos-code", false, shadow); !strings.Contains(got, "PPD hint:") || !strings.Contains(got, "optionally delegate to a dynamic subagent") || strings.Contains(got, "Path:") || strings.Contains(got, "PPD requested") {
-		t.Fatalf("shadow hint = %q", got)
-	}
-	explicit := &router.PPDDecision{Action: router.PPDActionShadow, Reason: "explicit_ppd", Specialist: "planner"}
-	if got := formatRoutingHint("chronos-code", "code", "chronos-code", false, explicit); !strings.Contains(got, "PPD requested: run this as a rolling plan") || !strings.Contains(got, "update_plan") || strings.Contains(got, "PPD hint:") {
-		t.Fatalf("explicit PPD hint = %q", got)
-	}
-	if got := formatRoutingHint("planner", "code", "chronos-code", false, explicit); strings.Contains(got, "PPD") {
-		t.Fatalf("planner PPD hint = %q, want none", got)
-	}
-	delegate := &router.PPDDecision{Action: router.PPDActionDelegate, Reason: "package_breadth", Specialist: "planner"}
-	if got := formatRoutingHint("chronos-code", "code", "coder", true, delegate); !strings.Contains(got, "PPD requested: run this as a rolling plan") || strings.Contains(got, "Path:") {
-		t.Fatalf("enabled-mode delegate hint = %q, want the rolling-plan directive", got)
-	}
-	bypass := &router.PPDDecision{Action: router.PPDActionBypass, Reason: "simple_task", Specialist: "planner"}
-	if got := formatRoutingHint("chronos-code", "code", "chronos-code", false, bypass); strings.Contains(got, "PPD") {
-		t.Fatalf("bypass hint = %q, want no PPD text", got)
+	if got := formatRoutingHint("chronos-code", "debug", "debugger", false); got != "" {
+		t.Fatalf("unmatched hint = %q, want none", got)
 	}
 }
 

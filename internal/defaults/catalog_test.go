@@ -59,9 +59,6 @@ func TestCatalogMarksUnsupportedArtifactsExportOnly(t *testing.T) {
 	if _, exists := byPath["agents/delivery-strategist.yaml"]; exists {
 		t.Error("removed delivery-strategist remains bundled")
 	}
-	if _, exists := byPath["agents/ppd-planner.yaml"]; exists {
-		t.Error("deprecated ppd-planner remains bundled without a runtime compatibility requirement")
-	}
 }
 
 func TestValidateCatalog(t *testing.T) {

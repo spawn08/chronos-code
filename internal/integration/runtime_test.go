@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spawn08/chronos-code/internal/router"
 	"gopkg.in/yaml.v3"
 )
 
@@ -46,7 +45,6 @@ func TestRuntimeAcceptance(t *testing.T) {
 	fixture := loadRuntimeFixture(t, root)
 	assertRuntimeContractEvidence(t, root, fixture)
 	assertCharterEvidence(t, root, fixture)
-	t.Run("legacy bypass", assertLegacyBypass)
 }
 
 func loadRuntimeFixture(t *testing.T, root string) runtimeFixture {
@@ -74,10 +72,9 @@ func assertRuntimeContractEvidence(t *testing.T, root string, fixture runtimeFix
 		{"IC-004", runtimeEvidence{"internal/eval/taskrunner.go", "TaskOutcome{"}, []runtimeEvidence{{"internal/eval/report.go", "func Summarize"}, {"internal/eval/gate.go", "func CheckRegression"}, {"internal/learning/learning_test.go", "ReplayEvidence"}}},
 		{"IC-005", runtimeEvidence{"internal/memory/memory.go", "Fingerprint"}, []runtimeEvidence{{"internal/orchestrator/orchestrator.go", "store.ForContext(ctx)"}, {"internal/learning/learning_test.go", "TestStorePatternApprovalRetrievalAndRollback"}}},
 		{"IC-006", runtimeEvidence{"internal/security/policy.go", "func ResolvePolicy"}, []runtimeEvidence{{"internal/integration/surfaces_test.go", "TestSurfacesTrustFailuresFailClosed"}, {"internal/config/capabilities_test.go", "TestCapabilityManifestValidateRejectsMissingRequiredCapability"}}},
-		{"IC-007", runtimeEvidence{"internal/router/ppd.go", "func (p *PPDPolicy) Decide"}, []runtimeEvidence{{"internal/router/ppd_test.go", "TestPPDPolicy_ComplexTasksDelegate"}, {"internal/orchestrator/orchestrator.go", "ppdLoopDirective"}}},
 	}
-	if len(contracts) != 7 {
-		t.Fatalf("contract evidence mappings = %d, want 7", len(contracts))
+	if len(contracts) != 6 {
+		t.Fatalf("contract evidence mappings = %d, want 6", len(contracts))
 	}
 
 	want := make(map[string]struct{}, len(fixture.RuntimeContracts))
@@ -151,12 +148,5 @@ func assertEvidence(t *testing.T, root, label string, evidence runtimeEvidence) 
 	}
 	if !strings.Contains(string(contents), evidence.Marker) {
 		t.Errorf("%s evidence %s is missing marker %q", label, evidence.Path, evidence.Marker)
-	}
-}
-
-func assertLegacyBypass(t *testing.T) {
-	decision := router.NewPPDPolicy(router.PPDConfig{Version: "v1", Mode: router.PPDModeDisabled}, nil).Decide(router.PPDRequest{HighRisk: true})
-	if decision.Action != router.PPDActionBypass || decision.Reason != "policy_disabled" {
-		t.Fatalf("legacy non-PPD path = %#v, want policy-disabled bypass", decision)
 	}
 }

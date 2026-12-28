@@ -172,7 +172,7 @@ The viewer docks beside the chat at **90 columns or wider** by default. On narro
 
 Use the mouse wheel over the preview or `Alt+↑` / `Alt+↓` to scroll. Click **[×]** or press `Esc` to close the preview.
 
-Markdown is formatted, HTML is shown as readable text without running scripts or loading resources, and other files are shown as wrapped plain text. Use a `:line`, `:line:column` or `#Lline` suffix to view the original source at that line, including for Markdown and HTML. Local links in Markdown and HTML resolve relative to the displayed file. The viewer accepts UTF-8 text up to 128 KiB. It can also open Chronos terminal logs from the current session, even though they're stored outside the workspace. Other files outside the workspace, binary files, and symlink escapes are blocked.
+Markdown is formatted, HTML is shown as readable text without running scripts or loading resources, and other files are shown as wrapped plain text. Use a `:line`, `:line:column` or `#Lline` suffix to jump to the corresponding line in formatted Markdown or to the source line in HTML, plain text and code files. Local links in Markdown and HTML resolve relative to the displayed file. The viewer accepts UTF-8 text up to 128 KiB. It can also open Chronos terminal logs from the current session, even though they're stored outside the workspace. Other files outside the workspace, binary files, and symlink escapes are blocked.
 
 If clicks don't work, check `/mouse` or type `/preview` followed by the destination. Mouse capture is on by default.
 
@@ -238,7 +238,7 @@ Use `/help` for the full list. These commands complement the [inspection](#seein
 | `/workspace` · `/status` · `/sandbox` | Check project detection, task and safety state, or OS sandbox support. |
 | `/login` · `/logout <provider>` · `/whoami` | Manage credentials. |
 | `/agents` · `/agent [name]` | List, check or switch agents. |
-| `/plan [on\|off]` · `/ppd <task>` | Control plan mode or request a rolling plan with step-by-step checks. |
+| `/plan [on\|off]` | Control plan mode. |
 | `/skills` · `/<skill-name> <task>` | List or use [skills](./agents-and-skills#skills). |
 | `/mcp` · `/mcp connect <name>` | Inspect or connect [external tool servers](./mcp). |
 | `/learn` | Review pending suggestions if learning is enabled. |

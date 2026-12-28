@@ -395,17 +395,33 @@ func RenderMarkdownLite(s string, width int) string {
 }
 
 func renderMarkdownLite(s string, width int, wrap func(string, int) string) string {
-	return renderMarkdown(s, width, wrap, false)
+	text, _ := renderMarkdown(s, width, wrap, false, 0)
+	return text
 }
 
-func renderMarkdown(s string, width int, wrap func(string, int) string, wrapCode bool) string {
+// renderMarkdown returns the formatted text and the display row containing the
+// requested (one-based) source line. A multi-line table or math block anchors
+// to the start of that block; omitted syntax such as a fence anchors to the
+// next visible row.
+func renderMarkdown(s string, width int, wrap func(string, int) string, wrapCode bool, sourceLine int) (string, int) {
 	if s == "" {
-		return ""
+		return "", 0
 	}
 	lines := strings.Split(s, "\n")
 	var out []string
+	target := min(sourceLine, len(lines)) - 1
+	anchor := 0
+	markAnchor := func(first, last int) {
+		if target >= first && target <= last {
+			anchor = len(out)
+			for _, part := range out {
+				anchor += strings.Count(part, "\n")
+			}
+		}
+	}
 	inFence := false
 	for i := 0; i < len(lines); i++ {
+		markAnchor(i, i)
 		line := lines[i]
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
@@ -426,6 +442,7 @@ func renderMarkdown(s string, width int, wrap func(string, int) string, wrapCode
 			continue
 		}
 		if text, last, ok := displayMathBlock(lines, i); ok {
+			markAnchor(i+1, last)
 			out = append(out, wrap("  "+text, width))
 			i = last
 			continue
@@ -439,6 +456,7 @@ func renderMarkdown(s string, width int, wrap func(string, int) string, wrapCode
 					for ; j < len(lines) && isTableRow(lines[j]); j++ {
 						rows = append(rows, splitTableRow(lines[j]))
 					}
+					markAnchor(i+1, j-1)
 					out = append(out, renderTable(head, aligns, rows, width))
 					i = j - 1
 					continue
@@ -465,7 +483,7 @@ func renderMarkdown(s string, width int, wrap func(string, int) string, wrapCode
 		}
 		out = append(out, wrap(inlineStyle(line), width))
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), anchor
 }
 
 // extractFencedBlocks returns the body of each markdown ``` fence in s, in

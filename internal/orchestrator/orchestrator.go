@@ -167,10 +167,7 @@ type ExecutionRequest struct {
 	SessionID      string
 	TaskID         string
 	// Contract supplies trusted request-local completion guidance, not tool authorization.
-	Contract *TaskContract
-	// PPD supplies optional complexity and recursion metadata. Task kind and
-	// classifier-derived risk are always calculated from Message.
-	PPD           *router.PPDRequest
+	Contract      *TaskContract
 	PolicyContext map[string]any
 	// VerificationMode applies policy to runtime-derived obligations and events.
 	// Supplied values are retained as explicitly trusted adapter input.
@@ -196,7 +193,6 @@ type ExecutionResult struct {
 	AgentID          string
 	SessionID        string
 	TaskID           string
-	PPDDecision      *router.PPDDecision
 	MemoryIntent     *memory.IntentResult
 	ContextReport    ContextReport
 	Response         *model.ChatResponse
@@ -1237,8 +1233,7 @@ func stripHarnessContext(text string) string {
 	var kept []string
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "Path: complexity=") || strings.HasPrefix(trimmed, "Routing hint: intent=") ||
-			strings.HasPrefix(trimmed, "PPD hint:") || strings.HasPrefix(trimmed, "PPD requested:") {
+		if strings.HasPrefix(trimmed, "Path: complexity=") || strings.HasPrefix(trimmed, "Routing hint: intent=") {
 			continue
 		}
 		kept = append(kept, line)
@@ -2038,7 +2033,6 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 		request.VerificationMode = o.VerificationMode()
 	}
 	agentID := request.RequestedAgent
-	var ppdDecision *router.PPDDecision
 	var routeIntent, routeSpecialist string
 	var routeMatched bool
 	classification := router.ClassifyTask(request.Message)
@@ -2051,19 +2045,6 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 				routeMatched = false
 				routeSpecialist = ""
 			}
-		}
-		if o.routingConfig != nil {
-			ppdRequest := router.PPDRequest{}
-			if request.PPD != nil {
-				ppdRequest = *request.PPD
-			}
-			ppdRequest.Kind = classification.Kind
-			ppdRequest.ExplicitPPD = ppdRequest.ExplicitPPD || router.MentionsPPD(request.Message)
-			if ppdRequest.FileCount == 0 && ppdRequest.PackageCount == 0 {
-				ppdRequest.FileCount, ppdRequest.PackageCount = router.ReferenceBreadth(request.Message)
-			}
-			decision := router.NewPPDPolicy(o.routingConfig.PPD, nil).Decide(ppdRequest)
-			ppdDecision = &decision
 		}
 	}
 	a, ok := o.agents[agentID]
@@ -2144,7 +2125,7 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 	if request.PolicyContext != nil {
 		ctx = context.WithValue(ctx, executionPolicyContextKey{}, request.PolicyContext)
 	}
-	result := ExecutionResult{AgentID: agentID, SessionID: sessionID, TaskID: taskID, PPDDecision: ppdDecision}
+	result := ExecutionResult{AgentID: agentID, SessionID: sessionID, TaskID: taskID}
 	o.beginOperationalExecution(result, request.VerificationMode, taskRuntime)
 	streamHandedOff := false
 	defer func() {
@@ -2180,7 +2161,7 @@ func (o *Orchestrator) Execute(ctx context.Context, request ExecutionRequest) (E
 		}
 	}
 	if !request.BoundedContext && !hasIntent {
-		if hint := o.workflowHint(agentID, routeIntent, routeSpecialist, routeMatched, ppdDecision); hint != "" {
+		if hint := o.workflowHint(agentID, routeIntent, routeSpecialist, routeMatched); hint != "" {
 			if o.leanContext() {
 				ctx = context.WithValue(ctx, routingContextKey{}, hint)
 			} else {
@@ -2831,14 +2812,10 @@ func (o *Orchestrator) agentLed() bool {
 	return o.cfg != nil && o.cfg.Router.AgentLed
 }
 
-// Shadow decisions remain observable, but a classifier or file count is not
-// a request to delegate. Keep explicit and operator-enforced planning intact.
-func (o *Orchestrator) workflowHint(agentID, intent, specialist string, matched bool, ppd *router.PPDDecision) string {
+// Agent-led execution does not receive automatic specialist hints.
+func (o *Orchestrator) workflowHint(agentID, intent, specialist string, matched bool) string {
 	if o.agentLed() {
-		matched = false
-		if ppd == nil || (ppd.Action != router.PPDActionDelegate && ppd.Reason != "explicit_ppd") {
-			return ""
-		}
+		return ""
 	}
 	if active := o.agents[agentID]; active != nil && matched {
 		matched = false
@@ -2849,45 +2826,24 @@ func (o *Orchestrator) workflowHint(agentID, intent, specialist string, matched 
 			}
 		}
 	}
-	return formatRoutingHint(agentID, intent, specialist, matched, ppd)
+	return formatRoutingHint(agentID, intent, specialist, matched)
 }
 
-func formatRoutingHint(agentID, intent, specialist string, matched bool, ppd *router.PPDDecision) string {
+func formatRoutingHint(agentID, intent, specialist string, matched bool) string {
 	// The complexity classification and implementation path stay internal
 	// (routing, model choice, telemetry). Shown to the model they anchored
 	// effort: "complexity=low suggested_plan=skip" was attached to a
 	// multi-system cloud migration as readily as to a yes/no question.
-	var parts []string
 	if matched && specialist != "" && specialist != agentID {
-		parts = append(parts, fmt.Sprintf("Routing hint: intent=%s specialist=%s. You remain %s; spawn_subagent %s if that specialist loop is needed.", intent, specialist, agentID, specialist))
+		return fmt.Sprintf("Routing hint: intent=%s specialist=%s. You remain %s; spawn_subagent %s if that specialist loop is needed.", intent, specialist, agentID, specialist)
 	}
-	if ppd != nil && ppd.Action != router.PPDActionBypass && agentID != ppdPlannerAgent {
-		if ppd.Action == router.PPDActionDelegate || ppd.Reason == "explicit_ppd" {
-			parts = append(parts, ppdLoopDirective)
-		} else {
-			parts = append(parts, "PPD hint: this request spans several files or packages. If it needs a dependency-ordered plan, plan the next few verifiable steps (optionally delegate to a dynamic subagent) and track them with update_plan; retain ownership of implementation and verification.")
-		}
-	}
-	return strings.Join(parts, "\n")
+	return ""
 }
-
-// ppdPlannerAgent plans PPD frontiers for the primary agent.
-const ppdPlannerAgent = "planner"
-
-// ppdLoopDirective turns a delegated or explicit PPD request into a rolling
-// plan run by the primary agent: plan a short frontier, verify each item, then
-// re-plan.
-const ppdLoopDirective = "PPD requested: run this as a rolling plan. " +
-	"1. Plan the next frontier only (optionally delegate a focused planning pass): at most 6 steps, each with target paths and one verification command with its expected result. " +
-	"2. Record those steps with update_plan, putting each step's verification command in its item. " +
-	"3. Work one item at a time; mark an item completed only after its verification command passed. Independent items with disjoint files may go to parallel task-specific subagents. " +
-	"4. When the frontier is done, a verification fails three times, or evidence contradicts the plan, re-plan using the results and the remaining goal. " +
-	"5. Finish only when the original request is satisfied and verified."
 
 // Route classifies message via the T0 intent router, falling back to the T1
 // cheap-model classifier when configured (PRD P2-006), and returns the
 // specialist the classifier would pick. Execute keeps the active Chronos
-// Code conversation unless the caller requested an agent or PPD delegates.
+// Code conversation unless the caller requested an agent.
 // Model routing is applied by Execute after the final agent is known; Route is
 // classification-only and never mutates an agent's configured model.
 func (o *Orchestrator) Route(ctx context.Context, message string) (agentID string, matched bool) {

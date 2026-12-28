@@ -14,7 +14,6 @@ runtime_contracts:
   - IC-004
   - IC-005
   - IC-006
-  - IC-007
 success_measures:
   - {id: SM-01, status: covered, artifact: internal/eval/taskrunner_test.go, marker: TestTaskRunnerRecordsOutcomeAndArtifacts}
   - {id: SM-02, status: covered, artifact: internal/eval/result_test.go, marker: TestTaskOutcomeUsageCountsUniqueCalls}
@@ -27,8 +26,8 @@ success_measures:
   - {id: SM-09, status: covered, artifact: internal/mcpdiscover/defaults_test.go, marker: TestDefaultDocumentationProvider}
   - {id: SM-10, status: covered, artifact: internal/integration/surfaces_test.go, marker: TestSurfacesTrustFailuresFailClosed}
   - {id: SM-11, status: external, reason: paired provider benchmark has not been executed}
-  - {id: SM-12, status: retired, reason: durable SQLite plan store removed; PPD runs as an interactive rolling plan}
+  - {id: SM-12, status: retired, reason: durable SQLite plan store removed}
   - {id: SM-13, status: retired, reason: durable plan recovery removed with the plan store}
   - {id: SM-14, status: retired, reason: chronos-code plan command removed with the plan store}
-  - {id: SM-15, status: retired, reason: strategist delegation removed; see TestPPDPolicy_ComplexTasksDelegate}
-  - {id: SM-16, status: external, reason: four-arm provider ablation has not been executed}
+  - {id: SM-15, status: retired, reason: strategist delegation removed}
+  - {id: SM-16, status: retired, reason: four-arm ablation removed before provider execution}

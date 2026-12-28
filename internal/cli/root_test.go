@@ -428,29 +428,7 @@ func TestStripGlobalFlagsRetainsPermissionModes(t *testing.T) {
 }
 
 func TestPrintUsageDocumentsYoloSafetyBoundary(t *testing.T) {
-	resetGlobalFlags(t, []string{"chronos-code"})
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe() error = %v", err)
-	}
-	originalStdout := os.Stdout
-	os.Stdout = w
-	t.Cleanup(func() {
-		os.Stdout = originalStdout
-		r.Close()
-	})
-
-	if err := printUsage(); err != nil {
-		t.Fatalf("printUsage() error = %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close usage writer: %v", err)
-	}
-	output, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read usage: %v", err)
-	}
-	usage := string(output)
+	usage := usageForTest(t)
 	for _, want := range []string{"--yolo", "policy-allowed", "never overrides deny or destructive confirm"} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("usage missing %q", want)
@@ -458,30 +436,17 @@ func TestPrintUsageDocumentsYoloSafetyBoundary(t *testing.T) {
 	}
 }
 
-func TestPrintUsageDocumentsBudget(t *testing.T) {
-	resetGlobalFlags(t, []string{"chronos-code"})
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe() error = %v", err)
+func usageForTest(t *testing.T) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := printUsageTo(&out); err != nil {
+		t.Fatalf("print usage: %v", err)
 	}
-	originalStdout := os.Stdout
-	os.Stdout = w
-	t.Cleanup(func() {
-		os.Stdout = originalStdout
-		r.Close()
-	})
+	return out.String()
+}
 
-	if err := printUsage(); err != nil {
-		t.Fatalf("printUsage() error = %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close usage writer: %v", err)
-	}
-	output, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read usage: %v", err)
-	}
-	usage := string(output)
+func TestPrintUsageDocumentsBudget(t *testing.T) {
+	usage := usageForTest(t)
 	for _, want := range []string{"--budget <usd>", "6 decimal places", "omitted means unlimited"} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("usage missing %q", want)
@@ -658,29 +623,9 @@ func TestRunMCPCommandTestIsDeadlineBoundedAndClosesOnFailure(t *testing.T) {
 }
 
 func TestPrintUsageDocumentsMCPCommands(t *testing.T) {
-	resetGlobalFlags(t, []string{"chronos-code"})
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	originalStdout := os.Stdout
-	os.Stdout = w
-	t.Cleanup(func() {
-		os.Stdout = originalStdout
-		r.Close()
-	})
-	if err := printUsage(); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	data, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
+	usage := usageForTest(t)
 	for _, want := range []string{"mcp add", "mcp list", "mcp remove", "mcp test", "Initialize, list tools, and close", "stdio, HTTPS SSE, and streamable HTTP", "--transport stdio|sse|streamable-http", "${ENV_VAR} references", "version, --version"} {
-		if !strings.Contains(string(data), want) {
+		if !strings.Contains(usage, want) {
 			t.Errorf("usage missing %q", want)
 		}
 	}

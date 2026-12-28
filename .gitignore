@@ -5,7 +5,6 @@ dist/
 *.exe
 .chronos-code/sessions.db
 vendor/
-.ppd/*
 *.db-shm
 *.db-wal
 node_modules

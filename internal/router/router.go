@@ -72,7 +72,6 @@ type Config struct {
 	IntentRouting       []IntentRoute                     `yaml:"intent_routing"`
 	ModelRouting        ModelRouting                      `yaml:"model_routing"`
 	ImplementationPaths map[Complexity]ImplementationPath `yaml:"implementation_paths"`
-	PPD                 PPDConfig                         `yaml:"ppd"`
 }
 
 // Parse decodes raw YAML bytes (e.g. loaded via internal/defaults.ReadFile)
@@ -90,11 +89,12 @@ func Parse(data []byte) (*Config, error) {
 		}
 		known := map[string]bool{
 			"meta": true, "router": true, "implementation_paths": true,
-			"model_routing": true, "ppd": true, "intent_routing": true,
+			"model_routing": true, "intent_routing": true,
 			// Accepted for compatibility with routing files exported before these
 			// document-only sections were removed from the bundled defaults.
 			"explicit_switch": true, "escalation": true, "pipelines": true,
 			"cost_optimization": true,
+			"ppd":               true, // Compatibility only; no runtime field or behavior.
 		}
 		for i := 0; i < len(root.Content); i += 2 {
 			if key := root.Content[i].Value; !known[key] {
