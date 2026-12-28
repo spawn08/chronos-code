@@ -865,7 +865,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.turnID != m.turnID || !m.sending {
 			return m, nil
 		}
+		var changedPaths []string
 		if msg.completion != nil {
+			changedPaths = msg.completion.ChangedPaths
 			m.lastExecution = completionSnapshot(m.lastExecution, *msg.completion)
 			m.operational.Execution = m.lastExecution
 			if msg.err == nil {
@@ -886,7 +888,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastExecution.StopReason = execution.StopReasonForError(msg.err)
 			m.operational.Execution = m.lastExecution
 		}
-		return m, m.finalizeTurn(msg.err)
+		return m, m.finalizeTurnWithPaths(msg.err, changedPaths)
 
 	case chatDoneMsg:
 		if msg.turnID != m.turnID || !m.sending {
@@ -919,7 +921,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				msg.err = responseStopError(msg.resp.StopReason)
 			}
 		}
-		return m, m.finalizeTurn(msg.err)
+		return m, m.finalizeTurnWithPaths(msg.err, msg.result.ChangedPaths)
 
 	case jobsSnapshotMsg:
 		if m.inspection == msg.pending {
@@ -2245,7 +2247,7 @@ func (m *appModel) handleActivity(msg activityMsg) (tea.Model, tea.Cmd) {
 		if data["error"] != nil {
 			item.editPreview = ""
 		} else {
-			item.editApplied = true
+			item.editApplied = toolName == "file_write" || toolName == "file_edit" || toolName == "apply_patch"
 		}
 		if duration, ok := data["duration_ms"].(float64); ok {
 			item.duration = time.Duration(duration * float64(time.Millisecond))
@@ -3885,6 +3887,10 @@ func (m *appModel) trimTranscript() {
 // timeline before the error so the user can see what led to the failure. One
 // queued follow-up is dispatched after the active turn has fully settled.
 func (m *appModel) finalizeTurn(err error) tea.Cmd {
+	return m.finalizeTurnWithPaths(err, nil)
+}
+
+func (m *appModel) finalizeTurnWithPaths(err error, changedPaths []string) tea.Cmd {
 	interrupted := m.turnInterrupted && (err == nil || errors.Is(err, context.Canceled))
 	budgetExhausted := err != nil && strings.Contains(err.Error(), "token budget exceeded for session")
 	if interrupted {
@@ -3928,11 +3934,6 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 	m.lastTurnInterrupted = interrupted
 	m.appendBlock(m.buildAssistantBlock(items, interrupted, err))
 	m.lastTurnItems = items
-	if err == nil && !interrupted && !m.reviewHintShown && turnChangedFiles(items, m.operational.ChangedPaths) {
-		// Teach the shortcut once, in the live transcript only.
-		m.reviewHintShown = true
-		m.appendSystem("Review changes: F5 or /diff [path]")
-	}
 	source := &transcriptSource{items: cloneTurnItems(m.lastTurnItems), name: m.displayAgentName(),
 		interrupted: interrupted, err: err, width: m.viewport.Width()}
 	for _, item := range source.items {
@@ -3941,6 +3942,17 @@ func (m *appModel) finalizeTurn(err error) tea.Cmd {
 	m.setBlockSource(source)
 	m.hasLastTurn = true
 	m.lastTurnBlockIdx = len(m.blocks) - 1
+	// Attach source and index to the answer before appending any UI-only notes.
+	if err == nil && !interrupted {
+		note := taskChangeReceipt(changedPaths, m.lastExecution.Verification)
+		if !m.reviewHintShown && turnChangedFiles(items, changedPaths) {
+			m.reviewHintShown = true
+			note = strings.TrimSpace(note + "\nReview changes: F5 or /diff [path]")
+		}
+		if note != "" {
+			m.appendSystem(note)
+		}
+	}
 	if m.activeAgentText.Len() > 0 {
 		m.lastAssistantText = m.activeAgentText.String()
 	}
