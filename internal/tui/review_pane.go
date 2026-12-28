@@ -29,6 +29,7 @@ type reviewPane struct {
 	rows     []string
 	plain    []string
 	fileRows []int
+	anchors  []reviewAnchor
 	width    int
 	offset   int
 	full     bool
@@ -52,13 +53,11 @@ type reviewLoadedMsg struct {
 // once, so F5 responds even while a turn is streaming.
 func (m *appModel) openReview(filter string) tea.Cmd {
 	m.reviewRequest++
+	m.documentRequest++
 	id, ctx, dir := m.reviewRequest, m.ctx, m.workspaceRoot()
 	if m.review == nil {
 		m.review = &reviewPane{selected: reviewFilesOnly}
-		if m.document != nil {
-			m.documentRequest++
-			m.document = nil
-		}
+		m.document = nil
 	}
 	m.review.loading = true
 	m.review.snap.filter = filter
@@ -208,8 +207,20 @@ func (m *appModel) reflowReview() {
 		return
 	}
 	if w := m.reviewWidth(); w != r.width {
+		var anchor reviewAnchor
+		if r.offset < len(r.anchors) {
+			anchor = r.anchors[r.offset]
+		}
 		r.width = w
 		r.render()
+		if anchor.line > 0 {
+			for i, row := range r.anchors {
+				if row == anchor {
+					r.offset = i
+					break
+				}
+			}
+		}
 	}
 	r.clamp(m.reviewHeight())
 }
@@ -219,11 +230,11 @@ func (m *appModel) reviewHeight() int { return max(1, m.viewport.Height()-review
 func (r *reviewPane) render() {
 	switch {
 	case r.loading && !r.loaded:
-		r.rows, r.fileRows = []string{styleDim.Render("Comparing the workspace with HEAD…")}, nil
+		r.rows, r.fileRows, r.anchors = []string{styleDim.Render("Comparing the workspace with HEAD…")}, nil, nil
 	case r.err != "":
-		r.rows, r.fileRows = strings.Split(wrapText(styleError.Render(r.err), r.width), "\n"), nil
+		r.rows, r.fileRows, r.anchors = strings.Split(wrapText(styleError.Render(r.err), r.width), "\n"), nil, nil
 	default:
-		r.rows, r.fileRows = renderReview(r.snap, r.selected, r.width)
+		r.rows, r.fileRows, r.anchors = renderReview(r.snap, r.selected, r.width)
 	}
 	r.plain = make([]string, len(r.rows))
 	for i, row := range r.rows {
@@ -352,6 +363,14 @@ func (m *appModel) handleReviewKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 	case "f5":
 		return true, m.openReview(r.snap.filter)
+	case "alt+left":
+		r.selectFile(reviewFilesOnly, height)
+	case "alt+right":
+		if r.selected < 0 && len(r.snap.files) > 0 {
+			r.selectFile(0, height)
+		}
+	case "alt+z":
+		m.resizeReview("f8")
 	case "f6", "f7", "f8":
 		m.resizeReview(key)
 	case "pgup", "pgdown":

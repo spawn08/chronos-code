@@ -108,7 +108,7 @@ func TestReviewRowsStayAligned(t *testing.T) {
 		t.Fatalf("parsed %+v", files)
 	}
 	const width = 48
-	rows, fileRows := renderReview(reviewSnapshot{files: files}, 0, width)
+	rows, fileRows, _ := renderReview(reviewSnapshot{files: files}, 0, width)
 	digits := reviewDigits(files)
 	gutter := regexp.MustCompile(`^(?:[ 0-9]{` + itoa(digits) + `} [ 0-9]{` + itoa(digits) + `} [ +\-] |\s{` + itoa(2*digits+4) + `})`)
 	start := fileRows[0] + 2 // summary row, then the hunk header
@@ -275,5 +275,64 @@ func TestReviewHintOnceAfterChanges(t *testing.T) {
 		if !strings.Contains(line, "Review") || ansi.StringWidth(line) > width {
 			t.Fatalf("width %d: review shortcut missing or line too wide: %q", width, line)
 		}
+	}
+}
+
+func TestWorkspaceDiffPlainLanguageOpensPanel(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 112, Height: 24})
+	m.input.SetValue("show diff")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil || m.sending || m.turnID != 0 || m.reviewRequest == 0 {
+		t.Fatal("show diff did not schedule a local diff without starting an agent turn")
+	}
+	snap := reviewSnapshotOf("file.go")
+	m.Update(reviewLoadedMsg{id: m.reviewRequest, snap: snap})
+	if m.review == nil || m.review.selected != 0 || !strings.Contains(ansi.Strip(m.View().Content), "file.go") {
+		t.Fatal("show diff did not render the changed-files panel")
+	}
+
+	m.sending = true
+	m.shellPending = 1
+	previousID := m.reviewRequest
+	m.input.SetValue("Show   me the DIFF!")
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil || m.reviewRequest != previousID+1 || !m.sending || m.turnInterrupted || len(m.queuedMessages) != 0 {
+		t.Fatal("plain-language diff was queued or disturbed the running turn")
+	}
+	for _, prompt := range []string{
+		"show diff for file.go", "show diff and explain it", "don't show diff",
+		"`show diff`", "show diff\nthen fix it", "show\ndiff",
+	} {
+		if isWorkspaceDiffRequest(prompt) || immediateUICommand(prompt) {
+			t.Errorf("intercepted agent prompt %q", prompt)
+		}
+	}
+}
+
+func TestReviewAndPreviewIgnoreSupersededLoads(t *testing.T) {
+	m := newTestAppModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	m.requestDocument("old.md")
+	docID := m.documentRequest
+	m.openReview("")
+	reviewID := m.reviewRequest
+	m.Update(documentLoadedMsg{id: docID, path: "old.md", text: "stale"})
+	if m.review == nil || m.document != nil {
+		t.Fatal("an older preview replaced the review")
+	}
+	m.inspectTurn("changes")
+	m.Update(reviewLoadedMsg{id: reviewID, snap: reviewSnapshotOf("stale.go")})
+	if m.review != nil || m.inspection == nil {
+		t.Fatal("an in-flight review replaced the newer inspection")
+	}
+	m.inspection = nil
+	m.openReview("")
+	reviewID = m.reviewRequest
+	m.requestDocument("new.md")
+	m.Update(documentLoadedMsg{id: m.documentRequest, path: "new.md", text: "current"})
+	m.Update(reviewLoadedMsg{id: reviewID, snap: reviewSnapshotOf("stale.go")})
+	if m.review != nil || m.document == nil || m.document.path != "new.md" {
+		t.Fatal("an older review replaced the newer preview")
 	}
 }

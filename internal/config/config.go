@@ -682,10 +682,13 @@ type SecurityConfig struct {
 }
 
 type MemoryConfig struct {
-	AgentManaged bool   `yaml:"agent_managed,omitempty"`
-	Enabled      bool   `yaml:"enabled,omitempty"`
-	Backend      string `yaml:"backend,omitempty"`
-	AutoExtract  bool   `yaml:"auto_extract,omitempty"`
+	AgentManaged bool `yaml:"agent_managed,omitempty"`
+	// ConfirmWrites asks before each memory_write. Off by default: the notes
+	// are the agent's own files under the data directory, with backups.
+	ConfirmWrites bool   `yaml:"confirm_writes,omitempty"`
+	Enabled       bool   `yaml:"enabled,omitempty"`
+	Backend       string `yaml:"backend,omitempty"`
+	AutoExtract   bool   `yaml:"auto_extract,omitempty"`
 
 	LayeredEnabled  *bool  `yaml:"layered_enabled,omitempty"`
 	SemanticEnabled *bool  `yaml:"semantic_enabled,omitempty"`
@@ -713,7 +716,10 @@ type SessionConfig struct {
 	MaxHistoryTurns      int     `yaml:"max_history_turns,omitempty"`
 	MaxModelCallsPerTurn int     `yaml:"max_model_calls_per_turn,omitempty"`
 	RecallPriorSummaries *bool   `yaml:"recall_prior_summaries,omitempty"`
-	ContextReport        *bool   `yaml:"context_report,omitempty"`
+	// HistoryScope is where search_sessions and read_history look for earlier
+	// sessions: "all" projects of this data home (default) or "project".
+	HistoryScope  string `yaml:"history_scope,omitempty"`
+	ContextReport *bool  `yaml:"context_report,omitempty"`
 }
 
 func (c *SessionConfig) UnmarshalYAML(node *yaml.Node) error {
@@ -725,6 +731,11 @@ func (c *SessionConfig) UnmarshalYAML(node *yaml.Node) error {
 	usd := decoded.CostNoticeUSD
 	if math.IsNaN(usd) || usd*1_000_000 >= math.MaxInt64 || (usd != 0 && usd < 0.000001) {
 		return fmt.Errorf("session.cost_notice_usd must be zero or a positive amount in range for microdollars")
+	}
+	switch decoded.HistoryScope {
+	case "", "all", "project":
+	default:
+		return fmt.Errorf("session.history_scope must be all or project")
 	}
 	*c = SessionConfig(decoded)
 	return nil

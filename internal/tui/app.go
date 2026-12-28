@@ -23,7 +23,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
@@ -643,9 +642,11 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.selection = transcriptSelection{}
+		if m.document != nil {
+			m.document.pressed = nil
+		}
 		widthChanged := m.width != msg.Width
 		m.width, m.height = msg.Width, msg.Height
-		contentWidth := m.transcriptWidth()
 		if widthChanged {
 			m.invalidateRenderCache()
 		}
@@ -655,10 +656,8 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		firstWindow := !m.ready
 		if !m.ready {
 			m.viewport = transcriptViewport{}
-			m.viewport.SetWidth(contentWidth)
+			m.viewport.SetWidth(m.transcriptWidth())
 			m.ready = true
-		} else {
-			m.viewport.SetWidth(contentWidth)
 		}
 		if firstWindow && m.announcedSession == "" {
 			m.restoreSessionHistory()
@@ -684,7 +683,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.reviewRequest++
 			m.review = nil
 		}
-		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line, viewport: viewport.New()}
+		m.document = &documentPane{path: msg.path, text: msg.text, line: msg.line}
 		m.selection = transcriptSelection{}
 		m.reflowDocumentLayout()
 		return m, nil
@@ -731,8 +730,11 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selection = transcriptSelection{}
 			return m, m.openReview("")
 		}
-		if target := m.releasePaneLink(mouse.Y, mouse.X); target != "" {
-			return m, m.requestDocument(target)
+		if target, handled := m.releasePaneClick(mouse.Y, mouse.X); handled {
+			if target != "" {
+				return m, m.requestDocument(target)
+			}
+			return m, nil
 		}
 		if target := m.clickedDocument(mouse.Y, mouse.X); target != "" {
 			m.releaseTranscript()
@@ -749,9 +751,9 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if mouse := msg.Mouse(); m.documentPointer(mouse.Y, mouse.X) {
-			var cmd tea.Cmd
-			m.document.viewport, cmd = m.document.viewport.Update(msg)
-			return m, cmd
+			m.document.pressed = nil
+			m.document.viewport.scrollWheel(msg)
+			return m, nil
 		}
 		if m.inspection != nil && m.approval == nil {
 			var cmd tea.Cmd
@@ -1122,11 +1124,16 @@ func (m *appModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.closeDocument()
 			return m, nil
-		case "alt+up":
-			m.document.viewport.ScrollUp(3)
+		case "alt+z":
+			m.toggleDocumentSize()
 			return m, nil
-		case "alt+down":
-			m.document.viewport.ScrollDown(3)
+		case "alt+up", "alt+down":
+			p := m.document
+			direction := 1
+			if msg.Code == tea.KeyUp {
+				direction = -1
+			}
+			p.viewport.SetYOffset(p.viewport.YOffset() + 3*direction)
 			return m, nil
 		}
 	}
@@ -1437,14 +1444,7 @@ func (m *appModel) resizeViewport() {
 			}
 			m.viewportViewValid = false
 		}
-		m.resizeDocument()
-		if r := m.review; r != nil {
-			if w := m.reviewWidth(); w != r.width {
-				r.width = w
-				r.render()
-			}
-			r.clamp(m.reviewHeight())
-		}
+		m.reflowReview()
 	}
 }
 
@@ -1566,6 +1566,10 @@ func (m *appModel) updateSearchResults() {
 }
 
 func (m *appModel) handleSubmit(line string) (tea.Model, tea.Cmd) {
+	if isWorkspaceDiffRequest(line) {
+		m.history.Add(line)
+		return m, m.openReview("")
+	}
 	displayLine := line
 	explicitSkill := ""
 	switch {
@@ -2902,15 +2906,18 @@ func (m *appModel) handleSlashCommand(line string) (tea.Model, tea.Cmd) {
 			}
 			var b strings.Builder
 			for _, n := range notes {
-				fmt.Fprintf(&b, "%s  ·  revision %d\n", strings.ToUpper(string(n.Scope)), n.Revision)
+				fmt.Fprintf(&b, "%s  ·  %s\n", strings.ToUpper(string(n.Scope)), n.Path)
 				if n.Markdown == "" {
 					b.WriteString("No saved notes.")
 				} else {
 					b.WriteString(n.Markdown)
 				}
+				if len(n.Files) > 1 {
+					fmt.Fprintf(&b, "\nFiles: %s", strings.Join(n.Files, ", "))
+				}
 				b.WriteString("\n\n")
 			}
-			b.WriteString("Ask the agent to remember, update or remove a note. /memory legacy lists older records.")
+			b.WriteString("Ask the agent to remember, update or remove a note, or edit the files yourself; earlier versions are in .backups. /memory legacy lists older records.")
 			m.openInspection("Saved memory", b.String())
 			return m, nil
 		}

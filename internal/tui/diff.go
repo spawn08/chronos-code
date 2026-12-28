@@ -35,3 +35,18 @@ func runGitDiff(ctx context.Context, dir string, out *diffOutput, args ...string
 	}
 	return nil
 }
+
+// Match only standalone requests for the workspace view. Prompts that add
+// a scope or ask for analysis should still go to the agent.
+func isWorkspaceDiffRequest(line string) bool {
+	if strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	phrase := strings.TrimRight(strings.TrimSpace(line), ".?!")
+	switch strings.ToLower(strings.Join(strings.Fields(phrase), " ")) {
+	case "show diff", "show the diff", "show me the diff", "show workspace diff", "show the workspace diff":
+		return true
+	default:
+		return false
+	}
+}

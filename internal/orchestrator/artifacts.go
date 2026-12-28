@@ -16,6 +16,14 @@ import (
 
 const artifactPrefix = "harness/artifacts/"
 
+// ReadLinkedTerminalLog uses the session captured by the UI when the link was clicked.
+func (o *Orchestrator) ReadLinkedTerminalLog(ctx context.Context, sessionID, path string, limit int64) ([]byte, bool, error) {
+	if o.backgroundShells == nil {
+		return nil, false, nil
+	}
+	return o.backgroundShells.ReadLinkedLog(storage.WithSession(ctx, sessionID), path, limit)
+}
+
 func artifactPath(id string) (string, error) {
 	if len(id) == 0 || len(id) > 128 || strings.ContainsAny(id, "/\\.\x00") {
 		return "", fmt.Errorf("invalid artifact ID")
@@ -113,7 +121,8 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 		},
 	}
 	a.Tools.Register(read)
-	guidance := "After compaction use read_history or list_artifacts/read_artifact. Re-read missing source even when unchanged."
+	guidance := "After compaction use read_history or list_artifacts/read_artifact. Re-read missing source even when unchanged. " + sessionHistoryGuidance
+	o.installSessionSearch(a)
 	if _, ok := a.Storage.(storage.SessionFileStore); ok && o.leanContext() {
 		a.Tools.Register(contextTool(a.Storage))
 		guidance += " On long tasks use manage_context to preview, trim or restore old outputs. Trim only when saved context justifies rewriting the cached prefix."
@@ -142,17 +151,20 @@ func (o *Orchestrator) installArtifacts(a *agent.Agent) {
 	})
 	a.Tools.Register(&tool.Definition{
 		Name: "read_history", Permission: tool.PermAllow, ParallelSafe: true, Effects: []tool.Effect{tool.EffectRead},
-		Description: "Read conversation and tool results after after_seq (current session by default, same project and tenant). Up to 20 messages/32 KiB; continue with next_seq.",
+		Description: "Read conversation and tool results after after_seq (current session by default; a session_id from search_sessions may be from another project). Up to 20 messages/32 KiB; continue with next_seq.",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"after_seq": map[string]any{"type": "integer", "minimum": 0}, "session_id": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}}},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			sid, _ := args["session_id"].(string)
 			if sid == "" {
 				sid = storage.SessionFromContext(ctx)
 			}
+			after, _ := intValue(args["after_seq"])
 			if _, err := a.Storage.GetSession(ctx, sid); err != nil {
+				if other, otherErr := o.otherProjectHistory(ctx, sid, int64(after)); otherErr == nil {
+					return other, nil
+				}
 				return nil, fmt.Errorf("history session unavailable: %w", err)
 			}
-			after, _ := intValue(args["after_seq"])
 			events, err := a.Storage.ListEvents(ctx, sid, int64(after))
 			if err != nil {
 				return nil, err
@@ -255,7 +267,7 @@ func wrapArtifactResults(a *agent.Agent) {
 		return
 	}
 	for _, def := range a.Tools.List() {
-		if def.Handler == nil || strings.Contains(def.Name, "artifact") || def.Name == "read_history" || def.Name == "read_stored_result" || def.Name == "call_tool" {
+		if def.Handler == nil || strings.Contains(def.Name, "artifact") || def.Name == "read_history" || def.Name == searchSessionsName || def.Name == "read_stored_result" || def.Name == "call_tool" {
 			continue
 		}
 		wrapped := *def

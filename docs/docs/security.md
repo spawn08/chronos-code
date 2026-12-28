@@ -42,8 +42,8 @@ For risky changes, [plan mode](./using-chronos-code#plan-mode) is the simplest p
 
 ## Undo
 
-- `/rewind` undoes the last file edit Chronos Code made.
-- `/diff` shows everything that changed in your working tree.
+- `/rewind` restores the last checkpointed file write in this session. It refuses if the file has changed since the write and cannot undo shell commands or an entire turn.
+- [`/diff`](./using-chronos-code#review-workspace-changes) is a read-only review, not an undo command. It includes earlier workspace changes and can truncate large patches.
 - For anything bigger, use git. Commit, or at least stash, before a large task so you can compare and roll back easily.
 
 ## Project safety policy (`security.yaml`)

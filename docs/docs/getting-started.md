@@ -79,7 +79,7 @@ and after the smallest fix to shipping.cjs. Don't install packages or commit.
 
 1. At **Plan ready for review**, look for a test that fails **before** the fix. Press `n` to request a revision, or `y` to approve and start implementation.
 2. At **Permission Required**, check the path or command. Press `y` to allow just that call or `n` to deny it. Approving the plan doesn't approve every tool call.
-3. When the turn finishes, open `/inspect`. Look for the first failure at 5000 and a passing run after the fix. Press `Esc`, then open `/diff`. Expect `>=` in `shipping.cjs` and a new test file. Close with `Esc`.
+3. When the turn finishes, open `/inspect`. Look for the first failure at 5000 and a passing run after the fix. Press `Esc`, then open [`/diff`](./using-chronos-code#review-workspace-changes). The panel lists `shipping.cjs` and the added `shipping.test.cjs`. Click `shipping.cjs` to check the `>=` change, or select it with `Alt+↑` / `Alt+↓` and open it with `Alt+→`. Press `Alt+←` to return to the file list or `Esc` to close the panel.
 
 Run the check yourself inside Chronos Code. The `!` runs a command in the workspace without asking the model:
 
@@ -89,7 +89,7 @@ Run the check yourself inside Chronos Code. The `!` runs a command in the worksp
 
 Check that the tests ran with **zero failures**. If the shell tool is blocked, run `node --test shipping.test.cjs` in your terminal.
 
-Open `/preview shipping.cjs:1` to review the source. Close it with `Esc`. For a longer run, try `/bg node --test shipping.test.cjs` and then `/jobs`. Compare `/context` (request space) with `/usage` (session totals). See [Using the terminal](./using-chronos-code#background-jobs) for retrieving output or stopping a job.
+Open [`/preview shipping.cjs:1`](./using-chronos-code#open-links-and-files) to review the source at line 1. Scroll over the preview or use `Alt+↑` / `Alt+↓`, then press `Esc` to return to the transcript. For a longer run, try `/bg node --test shipping.test.cjs` and then `/jobs`. Compare `/context` (request space) with `/usage` (session totals). See [Using the terminal](./using-chronos-code#background-jobs) for retrieving output or stopping a job.
 
 Press `Ctrl+C` to interrupt an agent turn. When idle, type `/quit` to exit. Your edits stay on disk.
 

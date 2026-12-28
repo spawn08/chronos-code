@@ -6,7 +6,10 @@ Runtime layout (`CHRONOS_CODE_DATA_HOME` overrides `~/.chronos-code`):
 
 ```text
 ~/.chronos-code/
-  memory.db                         # managed notes and optional layered memories
+  memory/user/MEMORY.md             # the agent's notes about you (all projects)
+  memory/projects/<name>-<hash>/    # its notes about one project: MEMORY.md + detail files
+  memory/*/.backups/                # earlier versions of every note file
+  memory.db                         # optional layered memories; notes of older versions
   projects/<basename>-<128-bit-id>/
     project.json                    # canonical root and identifier
     sessions.db
@@ -39,26 +42,47 @@ Plans with an explicit `--db` keep that path.
 ### Managed notes
 
 The bundled YAML enables `memory.enabled` and `memory.agent_managed`. The agent
-curates short Markdown documents, not a task log. The first request gets guidance
-and the latest user and project notes as JSON data in a turn-scoped pin, even on
-an unrelated query. The host limits the pin by `context_budget_tokens` (conservative
-byte cap) and `max_records`, omitting whole notes rather than clipping JSON.
-User preference notes span projects for the configured user or local uid; project
-facts follow checkout identity. Both are scoped to the storage tenant.
+keeps its own Markdown notes in the data directory, never in your repository:
+`memory/user/MEMORY.md` for you and `memory/projects/<name>-<hash>/MEMORY.md` for
+the checkout. Each session starts with both MEMORY.md files in a `<memory>` block
+(turn-scoped data, not the system prompt), with guidance to record durable facts
+briefly and to treat notes as hints. What to keep is the model's decision.
 
-- `memory_read` takes `{"scope":"project"}` or `{"scope":"user"}`. An optional
-  positive `revision` selects a retained version. A never-written note is empty at revision 0.
-- `memory_write` takes e.g. `{"scope":"project","revision":0,"markdown":"- Prices are stored in cents."}`.
-  Provide the full replacement (40 lines, 1,536 UTF-8 bytes maximum). The host
-  binds the session and checks permissions and mutation effects. A stale write
-  fails: reread and merge. An empty string clears the current note. SQLite retains
-  three prior versions, excluded from automatic context and layer searches.
+- MEMORY.md stays short (about 40 lines). Detail goes in other files in the same
+  directory; files MEMORY.md doesn't mention are listed by name, size and first line.
+- Past 4,500 characters the model is asked to tidy the file after the task; past
+  6,000 only the start is shown and the rest stays in the file.
+- `memory_read` takes `{"scope":"project"}` or `{"scope":"user"}`, an optional `file`
+  (default `MEMORY.md`) and `revision` N for the Nth earlier version.
+- `memory_write` takes `{"scope":"project","file":"build.md","markdown":"..."}` and
+  replaces the whole file (64 KiB maximum; empty deletes). Every changed file is
+  backed up to `.backups` first; the last 20 versions of each are kept.
+- Reads and writes run without a prompt because the notes are the agent's own files.
+  Set `memory.confirm_writes: true` to approve each write. Delegated, scratch,
+  read-only and plan-mode runs can read but not write notes.
+- A shared server keeps each tenant's and user's notes in separate directories.
+- Notes from earlier versions (SQLite `memory.db`) are copied into MEMORY.md once.
 
-Never enter secrets; automated checks cannot identify all sensitive data. Managed
+Never enter secrets; writes containing obvious credentials are refused, but automated checks cannot identify all sensitive data. Managed
 mode suppresses episode recording, text-command extraction and keyword pins even
 if legacy options are set. Legacy YAML notes remain accessible without migration.
 Set `agent_managed: false` and `auto_extract: true` for legacy chat commands.
 See the [user guide](docs/memory-and-sessions.md) for independent opt-ins.
+
+### Earlier sessions
+
+Each user message and reply is appended to the project's `sessions.db` as it
+happens, so a conversation survives a closed or crashed terminal. A new session
+does not load old conversations into context. Instead, `search_sessions(query)`
+lists earlier sessions newest first, from every project under the data home,
+with their project folder, first request and up to three matching messages; a
+matching request includes the start of its reply. `read_history(session_id)`
+reads one: tool results too for this project, user messages and replies for
+another. Other projects' databases are opened query-only, newest first, and the
+search stops once older databases cannot hold newer sessions.
+
+Set `session.history_scope: project` to search only the current project.
+`chronos-code serve` and requests of another tenant always stay in the project.
 
 ### Optional layered memory
 

@@ -116,28 +116,7 @@ The transcript shows short tool previews. Press `Ctrl+O` to expand or collapse c
 |---|---|
 | What did the agent try? | `/inspect` for the current or latest turn's text, tool arguments, results and errors. |
 | Which edits did it attempt this turn? | `/inspect changes` for captured edit calls and results, including attempts that failed. |
-| What's on disk now? | `/diff` for the Git diff against `HEAD`, including staged, unstaged and untracked changes, even ones you made before the task. |
-
-### Review changes
-
-Press **F5** or run `/diff` to open the review panel. It also works while the agent is
-working. Your draft stays in the input, and nothing is sent to the model. When the workspace
-has changes, **Review changes F5** in the footer opens the panel as well. The first turn that
-edits files shows the shortcut once. The panel compares the working tree, including staged,
-unstaged and untracked files, with `HEAD`. Add a file or folder to narrow it, for example
-`/diff internal/tui`.
-
-One changed file opens immediately. With several, you see a list with status and line
-counts. Click a row to expand its patch in place, then click it again to collapse it.
-**Alt+↑/↓** moves between files. **F4** switches between the file list and every patch.
-**F5** refreshes the comparison and keeps the selected file if it's still changed. The two
-number columns are the old and new line numbers. Tabs are expanded and long lines wrap
-inside the code column, so the line numbers stay aligned.
-
-On terminals at least 110 columns wide, the panel opens beside the conversation. Drag the
-**↔** divider, click **− / +**, or press **F6 / F7** to shrink or grow it. **F8** switches
-between full width and split view, and the split is remembered while the app is open.
-**Ctrl+F** searches the panel. **Esc** or **← back** closes it.
+| What's on disk now? | [`/diff`](#review-workspace-changes) for a read-only Git snapshot, including changes that predate the turn. |
 | What context was available? | `/inspect context` for the latest context report, including source sizes, omissions and truncation. |
 | Is the task still running? | `/inspect operational` for task state, verification, remaining limits, specialists and changed paths. |
 
@@ -189,9 +168,23 @@ Click a visible HTTP or HTTPS address to launch your browser, or click a file re
 /preview docs/guide.md
 ```
 
-The viewer docks on the right at **90 columns or wider** and uses the transcript area on narrower screens. Scroll over the pane and press `Esc` to dismiss it. A `:line`, `:line:column` or `#Lline` suffix opens the source at that line. Links in Markdown resolve relative to the displayed file. The viewer accepts UTF-8 text up to 128 KiB inside the workspace, not binary files or paths that escape through symlinks.
+The viewer docks beside the chat at **90 columns or wider** by default. On narrower screens, it uses the full transcript width without covering the composer. For both `/preview` and `/diff`, click **[Expand]** (or **[+]** in a compact panel) to use the full transcript width, and **[Shrink]** to dock beside chat again. `Alt+Z` switches between the two sizes. Below **56 columns**, the panel stays full width until there's room to dock it.
+
+Use the mouse wheel over the preview or `Alt+↑` / `Alt+↓` to scroll. Click **[×]** or press `Esc` to close the preview.
+
+Markdown is formatted, HTML is shown as readable text without running scripts or loading resources, and other files are shown as wrapped plain text. Use a `:line`, `:line:column` or `#Lline` suffix to view the original source at that line, including for Markdown and HTML. Local links in Markdown and HTML resolve relative to the displayed file. The viewer accepts UTF-8 text up to 128 KiB. It can also open Chronos terminal logs from the current session, even though they're stored outside the workspace. Other files outside the workspace, binary files, and symlink escapes are blocked.
 
 If clicks don't work, check `/mouse` or type `/preview` followed by the destination. Mouse capture is on by default.
+
+## Review workspace changes
+
+Press **F5**, run `/diff`, or type `show diff` to open the read-only review. It works while the agent runs, keeps your draft, and does not start a model turn. Standalone requests like `show me the diff` open the panel; prompts that also ask for analysis still go to the agent. When changes are detected, **Review changes F5** appears by the branch name, and the first turn that edits files mentions the shortcut once.
+
+The panel compares the working tree (staged, unstaged, and non-ignored untracked files) with `HEAD`. Run `/diff internal/tui` to narrow it to a file or folder. Use `/inspect changes` instead for edit calls from the current or latest turn.
+
+One changed file opens immediately. With several files, the panel starts with a list of statuses and line counts. Click a row to expand or collapse its patch, press **Alt+↑/↓** to move between files, or press **F4** to switch between the list and all patches. The old and new numbers stay aligned as long lines wrap inside the code column. **Ctrl+F** searches the visible review; use **F4** to search across all patches. **F5** refreshes and keeps the selected file if it is still changed.
+
+At 110 columns or more the panel opens beside the conversation. Drag the divider or use **F6/F7** to resize; **F8** toggles between full width and split view. **Esc** or **← back** closes the panel. If the snapshot is truncated, use `git diff HEAD` for the full tracked patch and `git status --short` to list untracked files.
 
 ## Sessions
 

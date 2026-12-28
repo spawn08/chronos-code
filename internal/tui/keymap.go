@@ -55,6 +55,9 @@ func matchesShortcut(msg tea.KeyPressMsg, binding key.Binding) bool {
 }
 
 func immediateUICommand(line string) bool {
+	if isWorkspaceDiffRequest(line) {
+		return true
+	}
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return false
@@ -85,7 +88,7 @@ Commands:
   /session list      Search sessions; Enter resumes, Tab inspects metadata
   /inspect [context|changes|operational]
                      Browse full tool inputs/results and captured edits; Esc closes
-  /diff [path]       Review workspace changes beside the chat (tracked and untracked)
+  /diff [path]       Review workspace changes (or type "show diff")
   /bg <command>      Start a workspace command in the background
   /jobs              List session shells and active subagents, even while busy
   /jobs output <id>  Preview shell output or collect a background report

@@ -85,7 +85,7 @@ func collectReview(ctx context.Context, dir, filter string) (reviewSnapshot, err
 		pathspec = append(pathspec, filter)
 	}
 	var out diffOutput
-	args := append([]string{"-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", base}, pathspec...)
+	args := append([]string{"--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", base}, pathspec...)
 	if err := runGitDiff(ctx, dir, &out, args...); err != nil {
 		return snap, err
 	}
@@ -93,7 +93,7 @@ func collectReview(ctx context.Context, dir, filter string) (reviewSnapshot, err
 	snap.truncated = out.truncated
 	if !out.truncated {
 		var untracked diffOutput
-		if err := runGitDiff(ctx, dir, &untracked, append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, pathspec...)...); err != nil {
+		if err := runGitDiff(ctx, dir, &untracked, append([]string{"--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z"}, pathspec...)...); err != nil {
 			return snap, err
 		}
 		paths := strings.Split(untracked.text.String(), "\x00")
@@ -110,7 +110,7 @@ func collectReview(ctx context.Context, dir, filter string) (reviewSnapshot, err
 				break
 			}
 			before := out.text.Len()
-			cmd := exec.CommandContext(ctx, "git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--no-index", "--", "/dev/null", "./"+path)
+			cmd := exec.CommandContext(ctx, "git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--no-index", "--", "/dev/null", "./"+path)
 			cmd.Dir = dir
 			cmd.Stdout = &out
 			var stderr diffOutput
@@ -314,9 +314,11 @@ func reviewStatusStyle(status byte) terminalStyle {
 	return styleReviewModified
 }
 
+type reviewAnchor struct{ file, line int }
+
 // renderReview draws the snapshot at width. fileRows receives the row of each
 // file's summary line, which is also what a click on that row toggles.
-func renderReview(snap reviewSnapshot, selected, width int) (rows []string, fileRows []int) {
+func renderReview(snap reviewSnapshot, selected, width int) (rows []string, fileRows []int, anchors []reviewAnchor) {
 	width = max(1, width)
 	added, deleted := 0, 0
 	for _, f := range snap.files {
@@ -337,7 +339,7 @@ func renderReview(snap reviewSnapshot, selected, width int) (rows []string, file
 	rows = append(rows, styleDim.Render(ansi.Truncate("Working tree vs HEAD: staged, unstaged and untracked", width, "…")), "")
 	if len(snap.files) == 0 {
 		rows = append(rows, styleDiffAdded.Render("No workspace changes."))
-		return rows, nil
+		return rows, nil, nil
 	}
 	heading := "  Click a file to expand"
 	if selected == reviewAllFiles {
@@ -363,7 +365,14 @@ func renderReview(snap reviewSnapshot, selected, width int) (rows []string, file
 			continue
 		}
 		start := len(rows)
-		rows = appendReviewFile(rows, f, width, digits, reviewMaxRows-shown)
+		var lines []int
+		rows, lines = appendReviewFile(rows, f, width, digits, reviewMaxRows-shown)
+		if len(lines) > 0 {
+			anchors = append(anchors, make([]reviewAnchor, start-len(anchors))...)
+			for _, line := range lines {
+				anchors = append(anchors, reviewAnchor{i, line})
+			}
+		}
 		shown += len(rows) - start
 		if i+1 < len(snap.files) {
 			rows = append(rows, "")
@@ -372,7 +381,7 @@ func renderReview(snap reviewSnapshot, selected, width int) (rows []string, file
 	if snap.truncated {
 		rows = append(rows, styleStatusWarning.Render(ansi.Truncate("Preview limited · /diff PATH to narrow the review", width, "…")))
 	}
-	return rows, fileRows
+	return rows, fileRows, anchors
 }
 
 func reviewSummaryRow(f reviewFile, width int, open bool) string {
@@ -409,24 +418,31 @@ func reviewSummaryRow(f reviewFile, width int, open bool) string {
 	return status.Render(mark+string(f.status)+" ") + styleDim.Render(base) + leaf + "  " + stats
 }
 
-func appendReviewFile(rows []string, f reviewFile, width, digits, budget int) []string {
+func appendReviewFile(rows []string, f reviewFile, width, digits, budget int) ([]string, []int) {
+	start := len(rows)
+	var lines []int
+	mark := func(line int) {
+		for len(lines) < len(rows)-start {
+			lines = append(lines, line)
+		}
+	}
 	if name := workspaceLabel(f.path); ansi.StringWidth(name) > width-statsRoom(f) {
 		for _, part := range chopCells(name, max(1, width-4)) {
 			rows = append(rows, styleDim.Render("    "+part))
 		}
 	}
 	if f.binary {
-		return append(rows, styleTool.Render("    Binary file"))
+		return append(rows, styleTool.Render("    Binary file")), nil
 	}
 	if f.body == "" {
-		return append(rows, styleDim.Render("    No text changes"))
+		return append(rows, styleDim.Render("    No text changes")), nil
 	}
-	start := len(rows)
-	limit := start + budget
+	mark(0)
+	limit := len(rows) + budget
 	cut := f.cut
 	old, next := 0, 0
 	previous := ""
-	for patch := f.body; patch != ""; {
+	for patch, raw := f.body, 1; patch != ""; raw++ {
 		line, rest, _ := strings.Cut(patch, "\n")
 		patch = rest
 		if len(rows) >= limit || len(line) > reviewMaxLineSize {
@@ -440,6 +456,7 @@ func appendReviewFile(rows []string, f reviewFile, width, digits, budget int) []
 			old, _ = strconv.Atoi(m[1])
 			next, _ = strconv.Atoi(m[3])
 			rows = append(rows, reviewHunkRow(line, m[0], width, digits))
+			mark(raw)
 			continue
 		}
 		switch line[0] {
@@ -450,7 +467,10 @@ func appendReviewFile(rows []string, f reviewFile, width, digits, budget int) []
 				addedLine, after, _ := strings.Cut(patch, "\n")
 				if len(addedLine) <= reviewMaxLineSize && !strings.HasPrefix(after, "+") {
 					rows = appendReviewChange(rows, limit, width, digits, old, next, line, addedLine)
+					mark(raw)
 					rows = appendReviewChange(rows, limit, width, digits, old, next, addedLine, line)
+					raw++
+					mark(raw)
 					old++
 					next++
 					patch, previous = after, addedLine
@@ -468,11 +488,12 @@ func appendReviewFile(rows []string, f reviewFile, width, digits, budget int) []
 		case '\\':
 			rows = append(rows, styleDim.Render(ansi.Truncate(reviewGutter(digits, "", "", ' ', width)+reviewText(strings.TrimPrefix(line, `\ `)), width, "…")))
 		}
+		mark(raw)
 	}
 	if cut || len(rows) >= limit {
 		rows = append(rows, styleStatusWarning.Render(ansi.Truncate("Preview limited · /diff PATH to narrow the review", width, "…")))
 	}
-	return rows
+	return rows, lines
 }
 
 func statsRoom(f reviewFile) int {
